@@ -160,6 +160,31 @@ test "readConfigurationFromPath: loads from the specified path" {
     );
 }
 
+test "inject_process_pid defaults off, loads from file, and accepts an environment override" {
+    const allocator = testing.allocator;
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, ".", allocator);
+    defer allocator.free(cwd_path);
+    const config_path = try std.fs.path.resolve(allocator, &.{ cwd_path, "unit-test-assets/config/inject_process_pid.conf" });
+    defer allocator.free(config_path);
+
+    const original_environ = try test_util.clearStdCEnviron();
+    defer test_util.resetStdCEnviron(original_environ);
+
+    var configuration = try readConfigurationFromPath(testing.io, allocator, @constCast("/does/not/exist"), test_util.posixGetenv);
+    try testing.expect(!configuration.inject_process_pid);
+    configuration.deinit(allocator);
+
+    configuration = try readConfigurationFromPath(testing.io, allocator, config_path, test_util.posixGetenv);
+    try testing.expect(configuration.inject_process_pid);
+    configuration.deinit(allocator);
+
+    const override_environ = try test_util.setStdCEnviron(&[1][]const u8{"OTEL_INJECTOR_INJECT_PROCESS_PID=false"});
+    configuration = try readConfigurationFromPath(testing.io, allocator, config_path, test_util.posixGetenv);
+    try testing.expect(!configuration.inject_process_pid);
+    configuration.deinit(allocator);
+    test_util.resetStdCEnviron(override_environ);
+}
+
 test "readConfigurationFromPath: file does not exist, no environment variables" {
     const allocator = testing.allocator;
 

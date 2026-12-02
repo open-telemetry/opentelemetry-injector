@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const process = require('node:process');
+const { spawnSync } = require('node:child_process');
 
 function echoEnvVar(envVarName) {
   const envVarValue = process.env[envVarName];
@@ -49,6 +50,20 @@ function main() {
     case 'otel-resource-attributes':
       echoEnvVar('OTEL_RESOURCE_ATTRIBUTES');
       break;
+    case 'verify-process-pid': {
+      const processPid = process.env.OTEL_RESOURCE_ATTRIBUTES
+        ?.split(',')
+        .find((attribute) => attribute.startsWith('process.pid='))
+        ?.slice('process.pid='.length);
+      process.stdout.write(`process.pid matches process.pid: ${processPid === String(process.pid)}`);
+      break;
+    }
+    case 'spawn-process-pid': {
+      const child = spawnSync(process.execPath, [__filename, 'verify-process-pid'], { encoding: 'utf8' });
+      if (child.error) throw child.error;
+      process.stdout.write(child.stdout);
+      break;
+    }
     case 'java-tool-options':
       echoEnvVar('JAVA_TOOL_OPTIONS');
       break;

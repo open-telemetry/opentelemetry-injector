@@ -81,7 +81,13 @@ fn initEnviron() callconv(.c) void {
     ruby.setLibcInfo(libc_info);
     res_attrs.setLibcInfo(libc_info);
 
-    const maybe_modified_resource_attributes = res_attrs.getModifiedOtelResourceAttributesValue(allocator) catch |err| {
+    const process_pid = if (configuration.inject_process_pid) proc_self_environ_values.getPid() else null;
+    var process_pid_marker_action: res_attrs.ProcessPidMarkerAction = .unchanged;
+    const maybe_modified_resource_attributes = res_attrs.getModifiedOtelResourceAttributesValueWithMarker(
+        allocator,
+        process_pid,
+        &process_pid_marker_action,
+    ) catch |err| {
         print.printError("cannot calculate modified OTEL_RESOURCE_ATTRIBUTES: {}", .{err});
         return;
     };
@@ -106,6 +112,21 @@ fn initEnviron() callconv(.c) void {
                 .{ res_attrs.otel_resource_attributes_env_var_name, modified_resource_attributes, setenv_res },
             );
         }
+    }
+
+    switch (process_pid_marker_action) {
+        .unchanged => {},
+        .clear => _ = libc_info.setenv_fn_ptr(res_attrs.injected_process_pid_env_var_name, ""[0.. :0], true),
+        .set => |pid| {
+            const marker_value = std.fmt.allocPrintSentinel(allocator, "{d}", .{pid}, 0) catch |err| {
+                print.printError("cannot allocate process pid provenance marker: {}", .{err});
+                return;
+            };
+            const setenv_res = libc_info.setenv_fn_ptr(res_attrs.injected_process_pid_env_var_name, marker_value, true);
+            if (setenv_res != 0) {
+                print.printError("failed to set process pid provenance marker, setenv returned: {d}", .{setenv_res});
+            }
+        },
     }
 
     modifyEnvironmentVariable(

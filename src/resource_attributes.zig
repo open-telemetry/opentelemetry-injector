@@ -16,18 +16,44 @@ pub fn setLibcInfo(info: types.LibCInfo) void {
 }
 
 pub const otel_resource_attributes_env_var_name = "OTEL_RESOURCE_ATTRIBUTES";
+pub const injected_process_pid_env_var_name = "OTEL_INJECTOR_INJECTED_PROCESS_PID";
+
+pub const ProcessPidMarkerAction = union(enum) {
+    unchanged,
+    clear,
+    set: u32,
+};
 
 /// Derive the modified value for OTEL_RESOURCE_ATTRIBUTES based on the original value, and on other resource attributes
 /// provided via the OTEL_INJECTOR_* environment variables.
 /// The caller is responsible for freeing the returned string (unless the result is passed on to setenv and needs to
 /// stay in memory).
-pub fn getModifiedOtelResourceAttributesValue(gpa: std.mem.Allocator) !?[:0]u8 {
+pub fn getModifiedOtelResourceAttributesValue(gpa: std.mem.Allocator, process_pid: ?u32) !?[:0]u8 {
+    var marker_action: ProcessPidMarkerAction = .unchanged;
+    return getModifiedOtelResourceAttributesValueWithMarker(gpa, process_pid, &marker_action);
+}
+
+pub fn getModifiedOtelResourceAttributesValueWithMarker(
+    gpa: std.mem.Allocator,
+    process_pid: ?u32,
+    marker_action: *ProcessPidMarkerAction,
+) !?[:0]u8 {
     if (libc_info == null) {
         print.printError("invariant violated: libc info has not been set prior to calling getModifiedOtelResourceAttributesValue().", .{});
         return null;
     }
     const getenv_fn = libc_info.?.getenv_fn_ptr;
     var result_list = try std.ArrayList(u8).initCapacity(gpa, std.heap.pageSize());
+    const inherited_pid_marker = if (getenv_fn(injected_process_pid_env_var_name)) |value| std.mem.span(value) else "";
+    const original_has_injected_pid = if (process_pid == null)
+        false
+    else if (getenv_fn(otel_resource_attributes_env_var_name)) |value| blk: {
+        const original = std.mem.span(value);
+        const original_pid = findResourceAttributeValue(original, "process.pid") orelse "";
+        break :blk inherited_pid_marker.len > 0 and
+            countResourceAttributes(original, "process.pid") == 1 and
+            std.mem.eql(u8, std.mem.trim(u8, original_pid, " \t\r\n"), inherited_pid_marker);
+    } else false;
 
     // Key-value pairs from the original environment variable value have the highest priority. We write them first, and
     // then later, when processing OTEL_INJECTOR_RESOURCE_ATTRIBUTES or any of the mappings, we check for each key if
@@ -36,7 +62,11 @@ pub fn getModifiedOtelResourceAttributesValue(gpa: std.mem.Allocator) !?[:0]u8 {
     if (getenv_fn(otel_resource_attributes_env_var_name)) |original_ptr| {
         const original_value = std.mem.span(original_ptr);
         if (std.mem.trim(u8, original_value, " \t\r\n").len > 0) {
-            try result_list.appendSlice(gpa, original_value);
+            if (original_has_injected_pid) {
+                try appendAttributesExceptKey(gpa, &result_list, original_value, "process.pid");
+            } else {
+                try result_list.appendSlice(gpa, original_value);
+            }
         }
     }
 
@@ -143,10 +173,72 @@ pub fn getModifiedOtelResourceAttributesValue(gpa: std.mem.Allocator) !?[:0]u8 {
         has_modified_value = true;
     }
 
+    if (process_pid) |pid| {
+        const injector_attributes = options.resource_attributes.readLibcEnvironment(getenv_fn) orelse "";
+        const explicit_injector_pid = findResourceAttributeValue(injector_attributes, "process.pid");
+        const existing_pid = findResourceAttributeValue(result_list.items, "process.pid");
+
+        if (explicit_injector_pid != null) {
+            marker_action.* = .clear;
+        } else if (existing_pid != null) {
+            // An unchanged injector-generated value was removed above before the standard merge, allowing explicit
+            // OTEL_INJECTOR_RESOURCE_ATTRIBUTES to take precedence. All other existing values are application-owned.
+            marker_action.* = .clear;
+        } else {
+            if (result_list.items.len > 0) try result_list.append(gpa, ',');
+            const process_pid_attribute = try std.fmt.allocPrint(gpa, "process.pid={d}", .{pid});
+            defer gpa.free(process_pid_attribute);
+            try result_list.appendSlice(gpa, process_pid_attribute);
+            has_modified_value = true;
+            marker_action.* = .{ .set = pid };
+        }
+    }
+
     if (!has_modified_value) {
         result_list.deinit(gpa);
         return null;
     }
 
     return try result_list.toOwnedSliceSentinel(gpa, 0);
+}
+
+fn findResourceAttributeValue(attributes: []const u8, key: []const u8) ?[]const u8 {
+    var pairs = std.mem.splitScalar(u8, attributes, ',');
+    while (pairs.next()) |pair| {
+        const separator = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        if (std.mem.eql(u8, std.mem.trim(u8, pair[0..separator], " \t\r\n"), key)) {
+            return pair[separator + 1 ..];
+        }
+    }
+    return null;
+}
+
+fn countResourceAttributes(attributes: []const u8, key: []const u8) usize {
+    var count: usize = 0;
+    var pairs = std.mem.splitScalar(u8, attributes, ',');
+    while (pairs.next()) |pair| {
+        const separator = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        if (std.mem.eql(u8, std.mem.trim(u8, pair[0..separator], " \t\r\n"), key)) count += 1;
+    }
+    return count;
+}
+
+fn appendAttributesExceptKey(
+    gpa: std.mem.Allocator,
+    destination: *std.ArrayList(u8),
+    attributes: []const u8,
+    excluded_key: []const u8,
+) !void {
+    var pairs = std.mem.splitScalar(u8, attributes, ',');
+    while (pairs.next()) |pair| {
+        const separator = std.mem.indexOfScalar(u8, pair, '=') orelse {
+            if (destination.items.len > 0) try destination.append(gpa, ',');
+            try destination.appendSlice(gpa, pair);
+            continue;
+        };
+        const key = std.mem.trim(u8, pair[0..separator], " \t\r\n");
+        if (std.mem.eql(u8, key, excluded_key)) continue;
+        if (destination.items.len > 0) try destination.append(gpa, ',');
+        try destination.appendSlice(gpa, pair);
+    }
 }

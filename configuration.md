@@ -290,6 +290,7 @@ Defaults below are library defaults, not package-provided settings.
 - [`python_auto_instrumentation_agent_path_prefix` / `PYTHON_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX`](#python_agent_path)
 - [`ruby_auto_instrumentation_agent_path_prefix` / `RUBY_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX`](#ruby_agent_path)
 - [`all_auto_instrumentation_agents_env_path`](#agents_env_path)
+- [`inject_process_pid` / `OTEL_INJECTOR_INJECT_PROCESS_PID`](#inject_process_pid)
 - [`auto_instrumentation_disabled` / `OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED`](#auto_instrumentation_disabled)
 - [`include_paths` / `OTEL_INJECTOR_INCLUDE_PATHS`](#include_paths)
 - [`exclude_paths` / `OTEL_INJECTOR_EXCLUDE_PATHS`](#exclude_paths)
@@ -649,6 +650,40 @@ Variables from this file overwrite existing process values.
 **Examples:**
 
 - `all_auto_instrumentation_agents_env_path=/app/default_env.conf`
+
+[Back to options](#options)
+
+<a id="inject_process_pid"></a>
+
+### `inject_process_pid` / `OTEL_INJECTOR_INJECT_PROCESS_PID`
+
+Add the current process ID to OTEL_RESOURCE_ATTRIBUTES as process.pid.
+
+- Type: `boolean`
+- Default: `false`
+- File key: `inject_process_pid`
+- Repeated file keys: `replace`
+- Environment variable: `OTEL_INJECTOR_INJECT_PROCESS_PID`
+- Environment pre-trim: true
+- Empty environment policy: `value`
+- Environment override: replaces file values when successfully parsed
+
+**Empty value:** Do not add process.pid.
+
+Disabled by default.
+When enabled, the injector adds the process's namespace-local PID as the `process.pid` value.
+The value is emitted as a string in `OTEL_RESOURCE_ATTRIBUTES`.
+Alloy should normalize it to the semantic-convention integer type.
+Existing `process.pid` values in `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_INJECTOR_RESOURCE_ATTRIBUTES` take precedence.
+The injector tracks its generated value with a private environment marker and refreshes it for an exec child when it is unchanged.
+A changed application value is preserved.
+An intentional override that matches the exact same value is indistinguishable from the generated value.
+If PID injection is disabled in a child after an enabled parent, the inherited generated value remains.
+A fork without exec does not rerun the injector and therefore retains the forking process's environment.
+
+**Examples:**
+
+- `inject_process_pid=true`
 
 [Back to options](#options)
 

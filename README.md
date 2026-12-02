@@ -53,6 +53,7 @@ See the [configuration reference](configuration.md) for all options and detailed
 - [Process selection](configuration.md#process-selection) using executable paths and arguments.
 - [Runtime-specific requirements and behavior](configuration.md#runtime-specific-requirements-and-behavior), including agent layouts, environment modifications, and runtime checks.
 - [Kubernetes resource mappings](configuration.md#mapping-kubernetes-resource-attributes).
+- Opt-in [process.pid injection](configuration.md#inject_process_pid), disabled by default.
 - [Injector logging](configuration.md#log_level).
 
 Disabling [auto-instrumentation](configuration.md#auto_instrumentation_disabled) can still allow resource-attribute injection.

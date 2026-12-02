@@ -110,6 +110,15 @@ pub const agents_env_path = support.Option(.string){
     .default_value = "/etc/opentelemetry/injector/default_env.conf",
 };
 
+pub const inject_process_pid = support.Option(.boolean){
+    .file_key = "inject_process_pid",
+    .repeated = .replace,
+    .env_name = "OTEL_INJECTOR_INJECT_PROCESS_PID",
+    .trim = true,
+    .empty = .value,
+    .default_value = false,
+};
+
 pub const auto_instrumentation_disabled = support.Option(.runtime_list){
     .file_key = "auto_instrumentation_disabled",
     .repeated = .replace,
@@ -220,6 +229,7 @@ pub const file_options = .{
     python_agent_path,
     ruby_agent_path,
     agents_env_path,
+    inject_process_pid,
     auto_instrumentation_disabled,
     include_paths,
     exclude_paths,
@@ -246,6 +256,7 @@ pub const Configuration = struct {
     python_auto_instrumentation_agent_path_prefix: []u8,
     ruby_auto_instrumentation_agent_path_prefix: []u8,
     all_auto_instrumentation_agents_env_path: []u8,
+    inject_process_pid: bool,
     auto_instrumentation_disabled: support.RuntimeSet,
     include_paths: [][]const u8,
     exclude_paths: [][]const u8,
@@ -263,6 +274,7 @@ pub const Configuration = struct {
             .python_auto_instrumentation_agent_path_prefix = "",
             .ruby_auto_instrumentation_agent_path_prefix = "",
             .all_auto_instrumentation_agents_env_path = "",
+            .inject_process_pid = inject_process_pid.initialValue(),
             .auto_instrumentation_disabled = auto_instrumentation_disabled.initialValue(),
             .include_paths = &.{},
             .exclude_paths = &.{},

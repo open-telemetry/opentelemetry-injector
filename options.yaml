@@ -198,6 +198,28 @@
     Variables from this file overwrite existing process values.
   examples: [/app/default_env.conf]
 
+- id: inject_process_pid
+  type: boolean
+  default: false
+  description: Add the current process ID to OTEL_RESOURCE_ATTRIBUTES as process.pid.
+  file:
+    key: inject_process_pid
+  env:
+    name: OTEL_INJECTOR_INJECT_PROCESS_PID
+  empty_value: Do not add process.pid.
+  details: |-
+    Disabled by default.
+    When enabled, the injector adds the process's namespace-local PID as the `process.pid` value.
+    The value is emitted as a string in `OTEL_RESOURCE_ATTRIBUTES`.
+    Alloy should normalize it to the semantic-convention integer type.
+    Existing `process.pid` values in `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_INJECTOR_RESOURCE_ATTRIBUTES` take precedence.
+    The injector tracks its generated value with a private environment marker and refreshes it for an exec child when it is unchanged.
+    A changed application value is preserved.
+    An intentional override that matches the exact same value is indistinguishable from the generated value.
+    If PID injection is disabled in a child after an enabled parent, the inherited generated value remains.
+    A fork without exec does not rerun the injector and therefore retains the forking process's environment.
+  examples: ["true"]
+
 - id: auto_instrumentation_disabled
   type: runtime_list
   default: []

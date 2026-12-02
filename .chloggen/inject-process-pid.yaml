@@ -17,7 +17,7 @@ issues: [483]
 # Use pipe (|) for multiline entries.
 subtext: |
   The feature is disabled by default and adds the namespace-local PID as a string value.
-  Alloy should normalize the value to the semantic-convention integer type.
+  The process ID is emitted as a decimal string.
 
 # If your change doesn't affect end users or the exported elements of any package,
 # you should instead start your pull request title with "chore" or use the "Skip Changelog" label.

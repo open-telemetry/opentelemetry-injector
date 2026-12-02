@@ -211,7 +211,7 @@
     Disabled by default.
     When enabled, the injector adds the process's namespace-local PID as the `process.pid` value.
     The value is emitted as a string in `OTEL_RESOURCE_ATTRIBUTES`.
-    Alloy should normalize it to the semantic-convention integer type.
+    The value is a decimal string; consumers may convert it to an integer if required.
     Existing `process.pid` values in `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_INJECTOR_RESOURCE_ATTRIBUTES` take precedence.
     The injector tracks its generated value with a private environment marker and refreshes it for an exec child when it is unchanged.
     A changed application value is preserved.

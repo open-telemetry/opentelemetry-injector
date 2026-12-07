@@ -164,7 +164,11 @@
   env:
     name: PHP_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX
   empty_value: Disable PHP auto-instrumentation.
-  details: Must contain `glibc` and `musl` directories. The matching directory is appended to `PHP_INI_SCAN_DIR`. Prefixes containing a colon are rejected during injection, because the colon separates `PHP_INI_SCAN_DIR` entries. An empty path disables only PHP instrumentation, not [resource-attribute injection](#resource_attributes).
+  details: |
+    Must contain `glibc` and `musl` directories.
+    The matching directory is appended to `PHP_INI_SCAN_DIR`.
+    Prefixes containing a colon are rejected during injection, because the colon separates `PHP_INI_SCAN_DIR` entries.
+    An empty path disables only PHP instrumentation, not [resource-attribute injection](#resource_attributes).
   examples: [/usr/lib/opentelemetry/php]
 
 - id: python_agent_path

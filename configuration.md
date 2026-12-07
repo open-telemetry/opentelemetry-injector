@@ -601,7 +601,10 @@ Directory containing the PHP auto-instrumentation distribution.
 
 **Empty value:** Disable PHP auto-instrumentation.
 
-Must contain `glibc` and `musl` directories. The matching directory is appended to `PHP_INI_SCAN_DIR`. Prefixes containing a colon are rejected during injection, because the colon separates `PHP_INI_SCAN_DIR` entries. An empty path disables only PHP instrumentation, not [resource-attribute injection](#resource_attributes).
+Must contain `glibc` and `musl` directories.
+The matching directory is appended to `PHP_INI_SCAN_DIR`.
+Prefixes containing a colon are rejected during injection, because the colon separates `PHP_INI_SCAN_DIR` entries.
+An empty path disables only PHP instrumentation, not [resource-attribute injection](#resource_attributes).
 
 **Examples:**
 

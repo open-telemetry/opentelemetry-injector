@@ -131,9 +131,13 @@ for sapi in "${sapis[@]}"; do
     "$tag" 2>&1)"
   run_exit=$?
 
-  # Give the collector a moment to log what it received before reading its output back.
-  sleep 2
-  received="$(docker logs "$collector" 2>&1 | tail -n "+${collector_log_offset}")"
+  # Wait for the span rather than sleeping a fixed amount. This is not what makes the cli case
+  # flaky: a run with this poll in place still came back empty after the full 30 seconds.
+  for _ in $(seq 1 30); do
+    received="$(docker logs "$collector" 2>&1 | tail -n "+${collector_log_offset}")"
+    if grep -q "service.name: Str(${marker})" <<< "$received"; then break; fi
+    sleep 1
+  done
 
   problem=""
   if [[ $run_exit -ne 0 ]]; then
@@ -169,6 +173,11 @@ for sapi in "${sapis[@]}"; do
     printf '      %s\n' "${output//$'\n'/$'\n'      }"
     echo "      --- collector output ---"
     printf '      %s\n' "${received//$'\n'/$'\n'      }"
+    # The slice above starts at this case. When it comes back empty the interesting part is
+    # whatever the collector said before that, about its listeners and the connections it took.
+    echo "      --- collector log, in full ---"
+    collector_full="$(docker logs "$collector" 2>&1)"
+    printf '      %s\n' "${collector_full//$'\n'/$'\n'      }"
     failed=$((failed + 1))
   else
     echo "ok    ${sapi}  (distro root span received over OTLP, own auto_prepend_file intact)"

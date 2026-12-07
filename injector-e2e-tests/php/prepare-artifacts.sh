@@ -21,7 +21,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 repo_root="$(cd ../.. && pwd)"
 
-distro_version="${1:-${OTEL_PHP_DISTRO_VERSION:-0.7.0}}"
+distro_version="${1:-${OTEL_PHP_DISTRO_VERSION:-0.8.0}}"
 distro_repo="open-telemetry/opentelemetry-php-distro"
 
 case "$(uname -m)" in

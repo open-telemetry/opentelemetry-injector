@@ -1,0 +1,15 @@
+# One of 'breaking', 'deprecation', 'new_component', 'enhancement', 'bug_fix'
+change_type: enhancement
+
+component: injector
+
+note: Treat `*` as "all runtimes" when it appears as any item of the list in `OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED` or `auto_instrumentation_disabled`, for example `*,jvm`.
+
+issues: [484]
+
+subtext: |
+  Previously, `*` disabled all runtimes only when it was the whole value.
+  This allows composing the value from other values, for example via Kubernetes `$(VAR)` expansion, without knowing
+  whether the imported value is `*`.
+
+change_logs: [user]

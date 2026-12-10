@@ -679,7 +679,8 @@ Runtimes for which auto-instrumentation is disabled.
 
 **Invalid value:** Warn and ignore unknown runtime names.
 
-Use `*` alone to disable all runtimes, or a comma-separated list of `dotnet`, `jvm`, `nodejs`, `python`, or `ruby`.
+Use `*` to disable all runtimes, or a comma-separated list of `dotnet`, `jvm`, `nodejs`, `python`, or `ruby`.
+`*` also disables all runtimes when it is one item of the list, for example `*,jvm`.
 Names are case-sensitive.
 
 For example, `auto_instrumentation_disabled=dotnet,python` leaves JVM, Node.js, and Ruby instrumentation eligible.

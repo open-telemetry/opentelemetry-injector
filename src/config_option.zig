@@ -85,16 +85,18 @@ pub fn Option(comptime kind: Kind) type {
                 .glob_list => return patterns_util.splitByComma(allocator, raw),
                 .runtime_list => {
                     var result: RuntimeSet = .{};
-                    if (std.mem.eql(u8, raw, "*")) {
-                        inline for (@typeInfo(RuntimeSet).@"struct".field_names) |name| {
-                            @field(result, name) = true;
-                        }
-                        return result;
-                    }
                     var it = std.mem.splitScalar(u8, raw, ',');
                     while (it.next()) |part| {
                         const name = std.mem.trim(u8, part, " \t");
                         if (name.len == 0) continue;
+                        // `*` disables all runtimes, also when it is one item of a list (e.g. `*,jvm`), which happens
+                        // when the value is composed from other values, e.g. via Kubernetes `$(VAR)` expansion.
+                        if (std.mem.eql(u8, name, "*")) {
+                            inline for (@typeInfo(RuntimeSet).@"struct".field_names) |runtime| {
+                                @field(result, runtime) = true;
+                            }
+                            continue;
+                        }
                         var matched = false;
                         inline for (@typeInfo(RuntimeSet).@"struct".field_names) |runtime| {
                             if (std.mem.eql(u8, name, runtime)) {
@@ -219,4 +221,15 @@ test "parse: uint32 bounds and invalid values" {
     for ([_][]const u8{ "", "true", "-1", "4294967296", "1.0" }) |value| {
         try testing.expectError(error.InvalidValue, option.parse(testing.allocator, value, "test"));
     }
+}
+
+test "parse: runtime_list treats * as all runtimes, also as a list item" {
+    const testing = std.testing;
+    const option = Option(.runtime_list){ .default_value = .{} };
+    const all: RuntimeSet = .{ .dotnet = true, .jvm = true, .nodejs = true, .python = true, .ruby = true };
+    for ([_][]const u8{ "*", " * ", "*,jvm", "jvm,*", "python, * ,", ",*", "*,unknown" }) |value| {
+        try testing.expectEqual(all, try option.parse(testing.allocator, value, "test"));
+    }
+    try testing.expectEqual(RuntimeSet{ .jvm = true, .python = true }, try option.parse(testing.allocator, "jvm,python", "test"));
+    try testing.expectEqual(RuntimeSet{ .jvm = true }, try option.parse(testing.allocator, "jvm,**", "test"));
 }

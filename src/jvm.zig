@@ -6,7 +6,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const options = @import("config_generated.zig");
 const jvm_launcher = @import("jvm_launcher.zig");
-const environ = @import("proc_self_environ_parser.zig");
+const proc = @import("proc.zig");
 const print = @import("print.zig");
 const types = @import("types.zig");
 const test_util = @import("test_util.zig");
@@ -242,7 +242,7 @@ pub fn checkOTelJavaAgentJarAndGetModifiedJavaToolOptionsValue(
     gpa: std.mem.Allocator,
     original_value_optional: ?[:0]const u8,
     configuration: config.InjectorConfiguration,
-    get_env: environ.GetenvFn,
+    get_env: proc.GetenvFn,
 ) ?[:0]u8 {
     return doCheckOTelJavaAgentJarAndGetModifiedJavaToolOptionsValue(
         io,
@@ -263,8 +263,8 @@ fn doCheckOTelJavaAgentJarAndGetModifiedJavaToolOptionsValue(
     jvm_auto_instrumentation_agent_path: []u8,
     jvm_instrumentation_disabled: bool,
     minimum_java_major_version: u32,
-    get_env: environ.GetenvFn,
-    comptime get_java_major_version: fn (std.Io, std.mem.Allocator, environ.GetenvFn) anyerror!?u32,
+    get_env: proc.GetenvFn,
+    comptime get_java_major_version: fn (std.Io, std.mem.Allocator, proc.GetenvFn) anyerror!?u32,
 ) ?[:0]u8 {
     if (jvm_instrumentation_disabled or jvm_auto_instrumentation_agent_path.len == 0) {
         print.printInfo("Skipping the injection of the OpenTelemetry Java agent in \"JAVA_TOOL_OPTIONS\" because it has been explicitly disabled.", .{});
@@ -312,8 +312,8 @@ fn javaVersionAllowsInjection(
     io: std.Io,
     gpa: std.mem.Allocator,
     minimum_java_major_version: u32,
-    get_env: environ.GetenvFn,
-    comptime get_java_major_version: fn (std.Io, std.mem.Allocator, environ.GetenvFn) anyerror!?u32,
+    get_env: proc.GetenvFn,
+    comptime get_java_major_version: fn (std.Io, std.mem.Allocator, proc.GetenvFn) anyerror!?u32,
 ) bool {
     // A minimum of zero turns the version gate off entirely: no detection runs and every process is injected, which
     // is how the injector behaved before the gate existed. Besides being the cheapest way to opt out of the scan,
@@ -358,7 +358,7 @@ fn javaVersionAllowsInjection(
     return true;
 }
 
-fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn) !?u32 {
+fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn) !?u32 {
     return jvm_launcher.getJavaMajorVersion(io, allocator, get_env);
 }
 
@@ -438,7 +438,7 @@ test "JVM version gate: skips Java 6 and 7 while preserving existing options" {
     defer testing.allocator.free(jar);
     inline for (.{ 6, 7 }) |major| {
         const Detector = struct {
-            fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+            fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
                 return major;
             }
         };
@@ -467,7 +467,7 @@ test "JVM version gate: injects for Java 8+" {
 
     inline for (.{ @as(?u32, 8), @as(?u32, 21) }) |major| {
         const Detector = struct {
-            fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+            fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
                 return major;
             }
         };
@@ -496,12 +496,12 @@ test "JVM version gate: skips injection when the Java version cannot be establis
     // A detector that reports no version, and one that fails outright: in both cases the runtime about to be
     // loaded is unknown, so the agent stays out and whatever JAVA_TOOL_OPTIONS already carries is left alone.
     const Undetected = struct {
-        fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return null;
         }
     };
     const Failing = struct {
-        fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return error.AccessDenied;
         }
     };
@@ -538,7 +538,7 @@ test "JVM version gate: leaves existing agents unchanged on Java 6 and 7" {
 
     inline for (.{ 6, 7 }) |major| {
         const Detector = struct {
-            fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+            fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
                 return major;
             }
         };
@@ -645,7 +645,7 @@ test "doCheckOTelJavaAgentJarAndGetModifiedJavaToolOptionsValue: should do nothi
     const Detector = struct {
         var called = false;
 
-        fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             called = true;
             return 21;
         }
@@ -673,7 +673,7 @@ test "JVM version gate: does not add a Java agent to a non-Java parent process" 
     const jar = try tmp.dir.realPathFileAlloc(testing.io, "agent.jar", testing.allocator);
     defer testing.allocator.free(jar);
     const NonJavaDetector = struct {
-        fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return error.JvmLauncherNotFound;
         }
     };
@@ -709,16 +709,16 @@ test "JVM version gate: a minimum of zero injects without detecting the runtime"
     // does not look like a JVM (an embedded launcher such as jsvc, or a shell that goes on to exec java), a JVM too
     // old for the agent, and a detector that fails outright.
     const Detector = struct {
-        fn notJava(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn notJava(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return error.JvmLauncherNotFound;
         }
-        fn failing(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn failing(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return error.AccessDenied;
         }
-        fn java6(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn java6(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return 6;
         }
-        fn unreachableDetector(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+        fn unreachableDetector(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
             return error.TestDetectorMustNotBeCalled;
         }
     };
@@ -759,7 +759,7 @@ test "JVM version gate: respects the configured minimum Java major version" {
         Case{ .major = 21, .minimum = 17, .inject = true },
     }) |case| {
         const Detector = struct {
-            fn detect(_: std.Io, _: std.mem.Allocator, _: environ.GetenvFn) anyerror!?u32 {
+            fn detect(_: std.Io, _: std.mem.Allocator, _: proc.GetenvFn) anyerror!?u32 {
                 return case.major;
             }
         };

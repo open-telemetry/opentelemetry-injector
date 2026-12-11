@@ -97,6 +97,16 @@ run_test_case \
   "OTEL_RUBY_ADDITIONAL_GEM_PATH: /user/provided/gem/path" \
   "OTEL_RUBY_ADDITIONAL_GEM_PATH=/user/provided/gem/path"
 
+# A gem path pointing at the injector's own directory comes from a parent process the injector instrumented. A process
+# in between that is not Ruby removes the -r flag from RUBYOPT but keeps the gem path, as in Ruby -> sh -> Ruby, so
+# the injector adds the flag back.
+run_test_case \
+  "injects RUBYOPT when OTEL_RUBY_ADDITIONAL_GEM_PATH was inherited from an instrumented parent" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "otel_injector_ruby_no_op_agent_has_been_loaded: true" \
+  "OTEL_RUBY_ADDITIONAL_GEM_PATH=/usr/lib/opentelemetry/ruby/${LIBC_FLAVOR}"
+
 run_test_case \
   "sets k8s.pod.uid and k8s.container.name via OTEL_RESOURCE_ATTRIBUTES" \
   "app" \

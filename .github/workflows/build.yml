@@ -38,6 +38,9 @@ jobs:
         run: make dist ARCH=${{ matrix.ARCH }}
 
       - name: Run Injector integration tests
+        # The ruby-versions job runs this test set, in parallel.
+        env:
+          SKIP_TEST_SETS: ruby-versions
         run: make injector-integration-tests-for-one-architecture ARCH=${{ matrix.ARCH }}
 
       - name: Upload binary
@@ -46,6 +49,31 @@ jobs:
           name: libotelinject-${{ matrix.ARCH }}
           path: ./dist/*.so
           if-no-files-found: error
+
+  # The ruby-versions test set builds and runs one container image per Ruby it covers, which takes as long
+  # as all other test sets together, so it runs next to the build job rather than in it.
+  ruby-versions:
+    runs-on: ${{ matrix.ARCH == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    strategy:
+      matrix:
+        ARCH: [ "amd64", "arm64"]
+    steps:
+      - name: Check out the codebase.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          use-cache: false
+
+      - name: Build binary
+        run: make dist ARCH=${{ matrix.ARCH }}
+
+      - name: Run the ruby-versions integration tests
+        env:
+          TEST_SETS: ruby-versions
+        run: make injector-integration-tests-for-one-architecture ARCH=${{ matrix.ARCH }}
 
   test-release-signing:
     runs-on: ubuntu-26.04
@@ -105,7 +133,7 @@ jobs:
   publish-stable:
     runs-on: ubuntu-26.04
     if: startsWith(github.ref, 'refs/tags/') && github.repository == 'open-telemetry/opentelemetry-injector'
-    needs: verify-and-build-binary
+    needs: [verify-and-build-binary, ruby-versions]
     permissions:
       contents: write
       id-token: write

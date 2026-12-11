@@ -104,6 +104,15 @@ pub const ruby_agent_path = support.Option(.string){
     .default_value = "",
 };
 
+pub const ruby_minimum_version = support.Option(.string){
+    .file_key = "ruby_auto_instrumentation_minimum_ruby_version",
+    .repeated = .replace,
+    .env_name = "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION",
+    .trim = true,
+    .empty = .default,
+    .default_value = "3.3",
+};
+
 pub const agents_env_path = support.Option(.string){
     .file_key = "all_auto_instrumentation_agents_env_path",
     .repeated = .replace,
@@ -219,6 +228,7 @@ pub const file_options = .{
     nodejs_agent_path,
     python_agent_path,
     ruby_agent_path,
+    ruby_minimum_version,
     agents_env_path,
     auto_instrumentation_disabled,
     include_paths,
@@ -245,6 +255,7 @@ pub const Configuration = struct {
     nodejs_auto_instrumentation_agent_path: []u8,
     python_auto_instrumentation_agent_path_prefix: []u8,
     ruby_auto_instrumentation_agent_path_prefix: []u8,
+    ruby_auto_instrumentation_minimum_ruby_version: []u8,
     all_auto_instrumentation_agents_env_path: []u8,
     auto_instrumentation_disabled: support.RuntimeSet,
     include_paths: [][]const u8,
@@ -262,6 +273,7 @@ pub const Configuration = struct {
             .nodejs_auto_instrumentation_agent_path = "",
             .python_auto_instrumentation_agent_path_prefix = "",
             .ruby_auto_instrumentation_agent_path_prefix = "",
+            .ruby_auto_instrumentation_minimum_ruby_version = "",
             .all_auto_instrumentation_agents_env_path = "",
             .auto_instrumentation_disabled = auto_instrumentation_disabled.initialValue(),
             .include_paths = &.{},

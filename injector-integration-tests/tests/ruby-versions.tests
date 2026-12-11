@@ -1,0 +1,135 @@
+# Copyright The OpenTelemetry Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs once per image listed in injector-integration-tests/apps/ruby/images. The expected results follow from
+# the Ruby in the image, which is queried here without the injector: only CRuby (RUBY_ENGINE "ruby") at or above the
+# minimum Ruby version is instrumented.
+
+ruby_engine_and_version=$(ruby -e 'print "#{defined?(RUBY_ENGINE) ? RUBY_ENGINE : "ruby"} #{RUBY_VERSION}"')
+ruby_engine=${ruby_engine_and_version%% *}
+ruby_version=${ruby_engine_and_version#* }
+ruby_version_major=${ruby_version%%.*}
+ruby_version_minor=${ruby_version#*.}
+ruby_version_minor=${ruby_version_minor%%.*}
+echo "Ruby under test: $ruby_engine $ruby_version"
+
+ruby_agent=/usr/lib/opentelemetry/ruby/${LIBC_FLAVOR}/opentelemetry-auto-instrumentation.rb
+
+# Succeeds if the Ruby under test is CRuby at or above <major>[.<minor>].
+is_eligible_cruby() {
+  if [ "$ruby_engine" != ruby ]; then
+    return 1
+  fi
+  minimum_major=${1%%.*}
+  minimum_minor=0
+  case "$1" in
+    *.*) minimum_minor=${1#*.} ;;
+  esac
+  [ "$ruby_version_major" -gt "$minimum_major" ] ||
+    { [ "$ruby_version_major" -eq "$minimum_major" ] && [ "$ruby_version_minor" -ge "$minimum_minor" ]; }
+}
+
+# Sets the expected outputs for a minimum Ruby version.
+expect_injection_for_minimum() {
+  if is_eligible_cruby "$1"; then
+    expected_rubyopt="RUBYOPT: -r $ruby_agent"
+    expected_gem_path="OTEL_RUBY_ADDITIONAL_GEM_PATH: /usr/lib/opentelemetry/ruby/${LIBC_FLAVOR}"
+    expected_agent="otel_injector_ruby_no_op_agent_has_been_loaded: true"
+  else
+    expected_rubyopt="RUBYOPT: -"
+    expected_gem_path="OTEL_RUBY_ADDITIONAL_GEM_PATH: -"
+    expected_agent="otel_injector_ruby_no_op_agent_has_been_loaded: -"
+  fi
+}
+
+expect_injection_for_minimum 3.3
+run_test_case \
+  "injects RUBYOPT only into CRuby 3.3 or newer by default" \
+  "app" \
+  "ruby app.rb rubyopt" \
+  "$expected_rubyopt"
+run_test_case \
+  "injects OTEL_RUBY_ADDITIONAL_GEM_PATH only into CRuby 3.3 or newer by default" \
+  "app" \
+  "ruby app.rb additional-gem-path" \
+  "$expected_gem_path"
+run_test_case \
+  "loads the Ruby auto-instrumentation agent only into CRuby 3.3 or newer by default" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "$expected_agent"
+
+expect_injection_for_minimum 3.1
+run_test_case \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=3.1 lowers the minimum Ruby version" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "$expected_agent" \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=3.1"
+
+expect_injection_for_minimum 4
+run_test_case \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=4 raises the minimum Ruby version" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "$expected_agent" \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=4"
+
+expect_injection_for_minimum 3.3
+run_test_case \
+  "an invalid RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION falls back to the default minimum Ruby version" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected 2> /dev/null" \
+  "$expected_agent" \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=not-a-version"
+
+expect_injection_for_minimum 3.2
+run_test_case \
+  "uses the minimum Ruby version from the configuration file" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "$expected_agent" \
+  "OTEL_INJECTOR_CONFIG_FILE=/custom/config/path/ruby-minimum.conf"
+
+# A minimum of 0 turns the check off: every process is injected, including Ruby implementations other than CRuby.
+run_test_case \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=0 injects into every Ruby" \
+  "app" \
+  "ruby app.rb verify-auto-instrumentation-agent-has-been-injected" \
+  "otel_injector_ruby_no_op_agent_has_been_loaded: true" \
+  "RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION=0"
+
+# A Ruby that is not eligible can inherit RUBYOPT with the agent from an instrumented parent process, for example an
+# older Ruby started by a supported one. The injector removes exactly that flag and keeps the rest of RUBYOPT.
+if is_eligible_cruby 3.3; then
+  expected_inherited_rubyopt="RUBYOPT: -r $ruby_agent -W0"
+  expected_inherited_attached_rubyopt="RUBYOPT: -W0 -r$ruby_agent"
+else
+  expected_inherited_rubyopt="RUBYOPT: -W0"
+  expected_inherited_attached_rubyopt="RUBYOPT: -W0"
+fi
+run_test_case \
+  "removes the inherited agent from RUBYOPT in a Ruby that is not eligible" \
+  "app" \
+  "ruby app.rb rubyopt" \
+  "$expected_inherited_rubyopt" \
+  "RUBYOPT='-r $ruby_agent -W0'"
+run_test_case \
+  "removes the inherited agent in the attached -rPATH form from RUBYOPT in a Ruby that is not eligible" \
+  "app" \
+  "ruby app.rb rubyopt" \
+  "$expected_inherited_attached_rubyopt" \
+  "RUBYOPT='-W0 -r$ruby_agent'"
+
+# env is not Ruby: it does not get RUBYOPT, and removes the agent from an inherited one.
+run_test_case \
+  "does not inject RUBYOPT into a process that is not Ruby" \
+  "app" \
+  "env | grep '^RUBYOPT=' || echo 'RUBYOPT: -'" \
+  "RUBYOPT: -"
+run_test_case \
+  "removes the inherited agent from RUBYOPT in a process that is not Ruby" \
+  "app" \
+  "env | grep '^RUBYOPT='" \
+  "RUBYOPT=-W0" \
+  "RUBYOPT='-r $ruby_agent -W0'"

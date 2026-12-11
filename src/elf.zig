@@ -1,6 +1,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 
+const auxv = @import("auxv.zig");
 const print = @import("print.zig");
 const test_util = @import("test_util.zig");
 
@@ -67,6 +68,12 @@ pub const ElfDynLib = struct {
             return error.ElfHashTableNotFound;
         }
         return library;
+    }
+
+    /// Opens the main executable of the current process, through the program headers the kernel reports in the
+    /// auxiliary vector.
+    pub fn openCurrentExecutable() !ElfDynLib {
+        return openMainExecutable(auxv.getauxval(std.elf.AT.PHDR), auxv.getauxval(std.elf.AT.PHNUM));
     }
 
     /// Opens the main executable of the current process, given the location and number of its program headers, as the

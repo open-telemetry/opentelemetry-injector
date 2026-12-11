@@ -366,18 +366,13 @@ fn getEnvValue(
             configuration,
         );
     } else if (std.mem.eql(u8, name, ruby.rubyopt_env_var_name)) {
-        // The two Ruby env vars are a coupled pair: our RUBYOPT entry file requires its bundled OpenTelemetry
-        // dependencies from OTEL_RUBY_ADDITIONAL_GEM_PATH. If the user has pre-set the gem path, we respect
-        // their value (see below) -- so we must also skip RUBYOPT here to avoid a hybrid boot where our entry
-        // file loads but its deps resolve against the user's path (LoadError on every Ruby process).
-        if (libcGetenv(lci.getenv_fn_ptr, ruby.ruby_additional_gem_path_env_var_name) != null) {
-            print.printInfo("Skipping the injection of the Ruby OpenTelemetry auto-instrumentation because \"{s}\" is already set to a user-provided value.", .{ruby.ruby_additional_gem_path_env_var_name});
-            return null;
-        }
+        // The two Ruby env vars are a coupled pair: RUBYOPT is modified first, and stands down when the user has
+        // already set OTEL_RUBY_ADDITIONAL_GEM_PATH, which the branch below then preserves.
         return ruby.checkRubyAutoInstrumentationAgentAndGetModifiedRubyoptValue(
             io,
             allocator,
             original_value,
+            libcGetenv(lci.getenv_fn_ptr, ruby.ruby_additional_gem_path_env_var_name),
             configuration,
         );
     } else if (std.mem.eql(u8, name, ruby.ruby_additional_gem_path_env_var_name)) {

@@ -1,0 +1,23 @@
+# One of 'breaking', 'deprecation', 'new_component', 'enhancement', 'bug_fix'
+change_type: enhancement
+
+# The name of the component, or a single word describing the area of concern, (e.g. collector, target allocator, auto-instrumentation, opamp, github action)
+component: Ruby
+
+# A brief description of the change. Surround your text with quotes ("") if it needs to start with a backtick (`).
+note: Inject the Ruby auto-instrumentation only into CRuby processes at or above a configurable minimum Ruby version.
+
+# One or more tracking issues related to the change
+issues: [489]
+
+# (Optional) One or more lines of additional information to render under the main note that will be added to the changelog
+subtext: |
+  The injector reads the Ruby version from the `ruby_api_version` symbol of the interpreter, and leaves `RUBYOPT` and
+  `OTEL_RUBY_ADDITIONAL_GEM_PATH` alone in older Rubies, in JRuby and TruffleRuby, and in processes that are not Ruby.
+  Older Rubies crashed at startup when they loaded the auto-instrumentation.
+  The minimum defaults to 3.3 and is set with `ruby_auto_instrumentation_minimum_ruby_version` or
+  `RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION`; `0` disables the check.
+  Processes that are not eligible remove the auto-instrumentation inherited from a parent process from `RUBYOPT`.
+
+# Optional: The change log or logs in which this entry should be added.
+change_logs: [user]

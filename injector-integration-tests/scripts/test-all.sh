@@ -46,6 +46,18 @@ if [[ -n "${TEST_SETS:-}" ]]; then
   done
 fi
 
+skip_test_sets=()
+if [[ -n "${SKIP_TEST_SETS:-}" ]]; then
+  IFS=',' read -ra skip_test_sets <<< "$SKIP_TEST_SETS"
+  echo Skipping test sets: "${skip_test_sets[@]}"
+  for test_set_id in "${skip_test_sets[@]}"; do
+    if [[ ! -f "injector-integration-tests/tests/$test_set_id.tests" ]]; then
+      echo "Error: test set \"$test_set_id\" does not exist. Available test sets are: ${all_test_sets_string//\.tests/}"
+      exit 1
+    fi
+  done
+fi
+
 if [[ -n "${TEST_CASES:-}" && -n "${TEST_CASES_CONTAINING:-}"  ]]; then
   echo "Error: TEST_CASES and TEST_CASES_CONTAINING are mutually exclusive, please set at most one of them."
   exit 1
@@ -103,6 +115,16 @@ run_tests_for_architecture_and_libc_flavor() {
         echo "skipping test set $test_set"
         continue
       fi
+    fi
+    local skipped=false
+    for skip_test_set in "${skip_test_sets[@]}"; do
+      if [[ "$skip_test_set" == "$test_set_name" ]]; then
+        skipped=true
+      fi
+    done
+    if [[ "$skipped" == true ]]; then
+      echo "skipping test set $test_set"
+      continue
     fi
 
     run_test_set_for_architecture_and_libc_flavor "$arch" "$libc" "$test_set"

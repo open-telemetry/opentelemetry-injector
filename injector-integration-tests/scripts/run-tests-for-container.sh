@@ -50,6 +50,89 @@ case "$TEST_SET" in
     ;;
 esac
 
+# The images the ruby-versions test set runs on, one per entry, with the fields
+#
+#   <name> <libc flavor> <base image> <install-ruby.sh arguments>
+#
+# The test cases in ruby-versions.tests derive what to expect from the Ruby in the image, so they are the same for every
+# image.
+ruby_versions_images=(
+  # Docker Official Images, Ruby built from source with --enable-shared (libruby.so).
+  "ruby-3.1-bookworm glibc ruby:3.1-slim-bookworm none"
+  "ruby-3.2-bookworm glibc ruby:3.2-slim-bookworm none"
+  "ruby-3.3-bookworm glibc ruby:3.3-slim-bookworm none"
+  "ruby-3.4-trixie glibc ruby:3.4-slim-trixie none"
+  "ruby-4.0-trixie glibc ruby:4.0-slim-trixie none"
+  "ruby-3.2-alpine musl ruby:3.2-alpine3.22 none"
+  "ruby-3.4-alpine musl ruby:3.4-alpine3.22 none"
+
+  # Distribution packages.
+  "debian-12 glibc debian:bookworm-slim apt ruby"
+  "debian-13 glibc debian:trixie-slim apt ruby"
+  "ubuntu-20.04 glibc ubuntu:20.04 apt ruby"
+  "ubuntu-22.04 glibc ubuntu:22.04 apt ruby"
+  "ubuntu-24.04 glibc ubuntu:24.04 apt ruby"
+  "almalinux-8 glibc almalinux:8 dnf-module ruby:3.3"
+  "almalinux-9 glibc almalinux:9 dnf ruby"
+  "almalinux-10 glibc almalinux:10 dnf ruby"
+  # /usr/bin/ruby is a shell script that execs /usr/bin/ruby-mri.
+  "fedora-42 glibc fedora:42 dnf ruby"
+  "amazonlinux-2023 glibc amazonlinux:2023 dnf ruby3.2"
+  "alpine-3.22 musl alpine:3.22 apk ruby"
+
+  # Red Hat Universal Base Images: the Ruby builder images, and the base images with Ruby from the UBI repositories.
+  "ubi8-ruby-31 glibc registry.access.redhat.com/ubi8/ruby-31 none"
+  "ubi8-ruby-33 glibc registry.access.redhat.com/ubi8/ruby-33 none"
+  "ubi9-ruby-30 glibc registry.access.redhat.com/ubi9/ruby-30 none"
+  "ubi9-ruby-31 glibc registry.access.redhat.com/ubi9/ruby-31 none"
+  "ubi9-ruby-33 glibc registry.access.redhat.com/ubi9/ruby-33 none"
+  "ubi10-ruby-33 glibc registry.access.redhat.com/ubi10/ruby-33 none"
+  "ubi8 glibc registry.access.redhat.com/ubi8/ubi dnf-module ruby:3.3"
+  "ubi9 glibc registry.access.redhat.com/ubi9/ubi dnf ruby"
+  "ubi9-minimal glibc registry.access.redhat.com/ubi9/ubi-minimal microdnf ruby"
+  "ubi10 glibc registry.access.redhat.com/ubi10/ubi dnf ruby"
+
+  # Statically linked CRuby (the ruby-build default, used by rbenv, asdf, and mise): the version symbol is in the
+  # executable itself. Built from the source tarballs on ruby-lang.org, verified with the SHA-256 published there.
+  "cruby-3.1.7-static glibc debian:bookworm-slim source 3.1.7 0556acd69f141ddace03fa5dd8d76e7ea0d8f5232edf012429579bcdaab30e7b"
+  "cruby-3.4.13-static glibc debian:bookworm-slim source 3.4.13 d0d3bf3dd8c224a3c3b7ecd816a0f1b2cbcf4f87b5afcbdbe91d3fef177f351a"
+
+  # Ruby implementations other than CRuby, which read RUBYOPT too, but must not be instrumented.
+  "jruby-9.4 glibc jruby:9.4 none"
+  "jruby-10 glibc jruby:10 none"
+  "truffleruby-25 glibc ghcr.io/graalvm/truffleruby-community:25.0.0 none"
+)
+
+# The ruby-versions test set runs once per image of the current libc flavor in ruby_versions_images.
+# RUBY_VERSIONS_IMAGES=<name>,<name> narrows it down to those images.
+if [[ "$TEST_SET" = "ruby-versions.tests" && -z "${RUBY_VERSIONS_IMAGE:-}" ]]; then
+  failed_ruby_versions_images=()
+  for ruby_versions_image in "${ruby_versions_images[@]}"; do
+    read -r name libc base_image _ <<< "$ruby_versions_image"
+    if [[ "$libc" != "$LIBC" ]]; then
+      continue
+    fi
+    if [[ -n "${RUBY_VERSIONS_IMAGES:-}" && ",$RUBY_VERSIONS_IMAGES," != *",$name,"* ]]; then
+      continue
+    fi
+    echo "running test set ruby-versions.tests on $ARCH/$LIBC with the image $name"
+    if ! RUBY_VERSIONS_IMAGE="$name" injector-integration-tests/scripts/run-tests-for-container.sh; then
+      failed_ruby_versions_images+=("$name")
+    fi
+    # Each image of this test set is only used once; remove it to keep the disk from filling up. On CI, also remove
+    # its base image, since the runners have limited disk space.
+    docker rmi -f "otel-injector-test-$ARCH-$LIBC-ruby-versions-$name" > /dev/null 2>&1 || true
+    if [[ "${CI:-}" = "true" ]]; then
+      docker rmi -f "$base_image" > /dev/null 2>&1 || true
+    fi
+  done
+  if [[ ${#failed_ruby_versions_images[@]} -gt 0 ]]; then
+    echo "ruby-versions.tests failed on $ARCH/$LIBC with the images: ${failed_ruby_versions_images[*]}"
+    exit 1
+  fi
+  exit 0
+fi
+
 # Note: Runtime-independent test sets like default.tests, sdk-does-not-exist.tests, and sdk-cannot-be-accessed.tests
 # also use Node.js as the runtime for the container under test.
 test_app="nodejs"
@@ -92,7 +175,7 @@ fi
 if [[ "$TEST_SET" = "python.tests" ]]; then
   test_app="python"
 fi
-if [[ "$TEST_SET" = "ruby.tests" ]]; then
+if [[ "$TEST_SET" = "ruby.tests" || "$TEST_SET" = "ruby-versions.tests" ]]; then
   test_app="ruby"
 fi
 if [[ "$TEST_SET" = "no-libdl.tests" ]]; then
@@ -119,6 +202,9 @@ fi
 # etc.), so this is the default Dockerfile.
 dockerfile_name="injector-integration-tests/apps/nodejs/Dockerfile"
 image_name="otel-injector-test-$ARCH-$LIBC-$test_app"
+if [[ "$TEST_SET" = "ruby-versions.tests" ]]; then
+  image_name="$image_name-versions-$RUBY_VERSIONS_IMAGE"
+fi
 if [[ "$remove_java_version" = "true" ]]; then
   image_name="$image_name-binary-scan"
 fi
@@ -221,6 +307,19 @@ case "$test_app" in
     if [[ "$LIBC" = "musl" ]]; then
       base_image_run=ruby:3.3-alpine
     fi
+    if [[ "$TEST_SET" = "ruby-versions.tests" ]]; then
+      ruby_versions_entry=""
+      for ruby_versions_image in "${ruby_versions_images[@]}"; do
+        if [[ "${ruby_versions_image%% *}" = "$RUBY_VERSIONS_IMAGE" ]]; then
+          ruby_versions_entry=$ruby_versions_image
+        fi
+      done
+      if [[ -z "$ruby_versions_entry" ]]; then
+        echo "Unknown image for the ruby-versions test set: $RUBY_VERSIONS_IMAGE"
+        exit 1
+      fi
+      read -r _ _ base_image_run ruby_install <<< "$ruby_versions_entry"
+    fi
     ;;
   "no-getenv-symbol")
     dockerfile_name="injector-integration-tests/apps/no-getenv-symbol/Dockerfile"
@@ -278,6 +377,7 @@ docker build \
   --build-arg "injector_binary=${injector_binary}" \
   --build-arg "create_sdk_dummy_files_script=${create_sdk_dummy_files_script}" \
   --build-arg "remove_java_version=${remove_java_version}" \
+  --build-arg "ruby_install=${ruby_install:-none}" \
   . \
   -f "$dockerfile_name" \
   -t "$image_name"

@@ -17,6 +17,7 @@ const allowed_env_var_prefixes = build_options.allowed_env_var_prefixes;
 
 pub const InjectorConfiguration = options.Configuration;
 pub const default_jvm_auto_instrumentation_minimum_java_major_version = options.jvm_minimum_major_version.default_value;
+pub const default_ruby_auto_instrumentation_minimum_ruby_version = options.ruby_minimum_version.default_value;
 
 const ConfigApplier = fn (gpa: std.mem.Allocator, key: []const u8, value: []u8, file_path: []const u8, configuration: *InjectorConfiguration) void;
 

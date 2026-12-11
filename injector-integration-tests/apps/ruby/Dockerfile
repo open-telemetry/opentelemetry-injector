@@ -7,8 +7,7 @@ FROM ${base_image_run}
 # Some images of the ruby-versions test set, like the Red Hat UBI Ruby builder images, run as an unprivileged user.
 USER 0
 
-# Installs Ruby for the images of the ruby-versions test set that do not ship it, see ruby_versions_images in
-# injector-integration-tests/scripts/run-tests-for-container.sh and install-ruby.sh.
+# Installs Ruby for the images of the ruby-versions test set that do not ship it, see images and install-ruby.sh.
 ARG ruby_install=none
 COPY injector-integration-tests/apps/ruby/install-ruby.sh /usr/local/bin/install-ruby.sh
 RUN sh /usr/local/bin/install-ruby.sh ${ruby_install}

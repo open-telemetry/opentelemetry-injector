@@ -1,9 +1,9 @@
 # Copyright The OpenTelemetry Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs once per image listed in ruby_versions_images in injector-integration-tests/scripts/run-tests-for-container.sh.
-# The expected results follow from the Ruby in the image, which is queried here without the injector: only CRuby
-# (RUBY_ENGINE "ruby") at or above the minimum Ruby version is instrumented.
+# Runs once per image listed in injector-integration-tests/apps/ruby/images. The expected results follow from
+# the Ruby in the image, which is queried here without the injector: only CRuby (RUBY_ENGINE "ruby") at or above the
+# minimum Ruby version is instrumented.
 
 ruby_engine_and_version=$(ruby -e 'print "#{defined?(RUBY_ENGINE) ? RUBY_ENGINE : "ruby"} #{RUBY_VERSION}"')
 ruby_engine=${ruby_engine_and_version%% *}

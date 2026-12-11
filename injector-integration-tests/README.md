@@ -34,6 +34,6 @@ Usage
 * The `jvm-legacy` test set uses a legacy supplied [`vulhub/openjdk:oracle-jdk-6` image](https://hub.docker.com/layers/vulhub/openjdk/oracle-jdk-6/images/sha256-35e7972fd3bec182151ec5b61832197e1655609b6a7bf7babebda33318ef5eb1).
   It only supports `amd64` and `glibc`.
   Run it as `ARCHITECTURES=amd64 LIBC_FLAVORS=glibc TEST_SETS=jvm-legacy injector-integration-tests/scripts/test-all.sh`.
-* The `ruby-versions` test set runs once per image listed in `ruby_versions_images` in [`scripts/run-tests-for-container.sh`](scripts/run-tests-for-container.sh), which covers CRuby from 2.7 to 4.0 from Docker Official Images, Linux distributions, Red Hat UBI, and source builds, as well as JRuby and TruffleRuby.
-  The test cases derive their expectations from the Ruby in each image, so adding an image only takes a line in that list.
+* The `ruby-versions` test set runs once per image listed in [`apps/ruby/images`](apps/ruby/images), which covers CRuby from 2.7 to 4.0 from Docker Official Images, Linux distributions, Red Hat UBI, and source builds, as well as JRuby and TruffleRuby.
+  The test cases derive their expectations from the Ruby in each image, so adding an image only takes a line in that file.
   Set `RUBY_VERSIONS_IMAGES` to a comma-separated list of image names to run only those, for example `TEST_SETS=ruby-versions RUBY_VERSIONS_IMAGES=ruby-3.1-bookworm,jruby-10 injector-integration-tests/scripts/test-all.sh`.

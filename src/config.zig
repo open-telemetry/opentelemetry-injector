@@ -2123,6 +2123,28 @@ test "readConfigurationFromEnvironment: OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISAB
     try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.python, "configuration.auto_instrumentation_disabled.python");
 }
 
+test "readConfigurationFromEnvironment: OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED with * as a list item disables all runtimes" {
+    const allocator = testing.allocator;
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const arena_allocator = arena.allocator();
+
+    const original_environ = try test_util.setStdCEnviron(&[1][]const u8{
+        "OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED=*,jvm",
+    });
+    defer test_util.resetStdCEnviron(original_environ);
+
+    var configuration = try createDefaultConfiguration(arena_allocator);
+    readConfigurationFromEnvironment(testing.io, arena_allocator, &configuration, test_util.posixGetenv);
+
+    try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.dotnet, "configuration.auto_instrumentation_disabled.dotnet");
+    try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.jvm, "configuration.auto_instrumentation_disabled.jvm");
+    try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.nodejs, "configuration.auto_instrumentation_disabled.nodejs");
+    try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.python, "configuration.auto_instrumentation_disabled.python");
+    try test_util.expectWithMessage(configuration.auto_instrumentation_disabled.ruby, "configuration.auto_instrumentation_disabled.ruby");
+}
+
 test "readConfigurationFromEnvironment: OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED with specific runtimes" {
     const allocator = testing.allocator;
 

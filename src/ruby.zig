@@ -3,7 +3,6 @@
 
 const std = @import("std");
 
-const auxv = @import("auxv.zig");
 const config = @import("config.zig");
 const elf = @import("elf.zig");
 const print = @import("print.zig");
@@ -153,9 +152,7 @@ const ReadRubyVersionFn = fn (start: usize, end: usize) ?RubyVersion;
 /// Returns the version of the Ruby interpreter loaded in the current process, or null when the process is not running
 /// MRI, or its version cannot be read.
 fn detectRubyVersion(io: std.Io) ?RubyVersion {
-    // The main executable is located through the program headers the kernel reports in the auxiliary vector, like the
-    // dynamic linker does.
-    const executable = elf.ElfDynLib.openMainExecutable(auxv.getauxval(std.elf.AT.PHDR), auxv.getauxval(std.elf.AT.PHNUM)) catch |err| {
+    const executable = elf.ElfDynLib.openCurrentExecutable() catch |err| {
         print.printDebug("Ruby version detection: cannot inspect the executable: {}", .{err});
         return null;
     };
@@ -201,7 +198,7 @@ fn detectRubyVersionFromMaps(io: std.Io, maps_path: []const u8, comptime read_ru
     // segment that way. Read from there, the ELF header looks valid, but the addresses it leads to are not mapped.
     var previous_path_buffer: [std.fs.max_path_bytes]u8 = undefined;
     var previous_path: []const u8 = "";
-    while (try takeDelimiterSkippingOverlyLong(&reader.interface, '\n')) |line| {
+    while (try proc.takeDelimiterSkippingOverlyLong(&reader.interface, '\n')) |line| {
         const candidate = candidateFromMapsLine(line) orelse continue;
         if (std.mem.eql(u8, candidate.path, previous_path)) continue;
         if (candidate.path.len <= previous_path_buffer.len) {
@@ -216,55 +213,15 @@ fn detectRubyVersionFromMaps(io: std.Io, maps_path: []const u8, comptime read_ru
     return null;
 }
 
-fn takeDelimiterSkippingOverlyLong(reader: *std.Io.Reader, delimiter: u8) !?[]u8 {
-    while (true) {
-        return reader.takeDelimiter(delimiter) catch |err| switch (err) {
-            // takeDelimiter leaves the stream untouched when it fails this way, so the discard starts at the first
-            // byte of the overlong item.
-            error.StreamTooLong => {
-                _ = reader.discardDelimiterInclusive(delimiter) catch |discard_err| switch (discard_err) {
-                    // An unterminated item was the last one, so there is nothing left after it.
-                    error.EndOfStream => return null,
-                    else => |e| return e,
-                };
-                continue;
-            },
-            else => |e| return e,
-        };
-    }
-}
-
-const Candidate = struct { start: usize, end: usize, path: []const u8 };
-
 /// Selects the mappings of libruby.so that can hold its ELF header, which ElfDynLib needs: readable, at file offset 0.
-fn candidateFromMapsLine(line: []const u8) ?Candidate {
-    var fields = std.mem.tokenizeAny(u8, line, " \t");
-    const address_range = fields.next() orelse return null;
-    const permissions = fields.next() orelse return null;
-    const offset = fields.next() orelse return null;
-    // Skip the device and inode fields.
-    for (0..2) |_| _ = fields.next() orelse return null;
-
-    // The kernel appends " (deleted)" to the path when the file has been replaced since it was mapped, which happens
-    // to a long-running process across a Ruby package upgrade.
-    const deleted_suffix = " (deleted)";
-    var path = std.mem.trim(u8, fields.rest(), " \t\r");
-    if (std.mem.endsWith(u8, path, deleted_suffix)) {
-        path = path[0 .. path.len - deleted_suffix.len];
-    }
-    if (!std.fs.path.isAbsolute(path)) return null;
-    if (!isLibruby(std.fs.path.basename(path))) return null;
-
-    if (permissions.len == 0 or permissions[0] != 'r') return null;
-    const file_offset = std.fmt.parseInt(usize, offset, 16) catch return null;
-    if (file_offset != 0) return null;
-
-    const separator = std.mem.indexOfScalar(u8, address_range, '-') orelse return null;
-    const start = std.fmt.parseInt(usize, address_range[0..separator], 16) catch return null;
-    const end = std.fmt.parseInt(usize, address_range[separator + 1 ..], 16) catch return null;
-    if (end <= start) return null;
-
-    return .{ .start = start, .end = end, .path = path };
+fn candidateFromMapsLine(line: []const u8) ?proc.MapsEntry {
+    const entry = proc.parseMapsLine(line) orelse return null;
+    if (!std.fs.path.isAbsolute(entry.path)) return null;
+    if (!isLibruby(std.fs.path.basename(entry.path))) return null;
+    if (entry.permissions.len == 0 or entry.permissions[0] != 'r') return null;
+    if (entry.offset != 0) return null;
+    if (entry.end <= entry.start) return null;
+    return entry;
 }
 
 /// Matches the shared Ruby library across distributions: libruby.so.3.3 (official images, Fedora, Alpine),

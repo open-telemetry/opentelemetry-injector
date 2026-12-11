@@ -412,7 +412,7 @@ fn findGlibcMemoryRangeAndLookupMemoryLocations(
     //
     // First pass/fast path: look for an entry in /proc/self/maps that matches the libc name.
     while (takeSentinelOrDiscardOverlyLongLine(&reader)) |line| {
-        if (try processOneGlibcProcSelfMapsLine(
+        if (processOneGlibcProcSelfMapsLine(
             self_maps_path,
             libc_name_and_flavor,
             dlsym_lookup_fn,
@@ -432,7 +432,7 @@ fn findGlibcMemoryRangeAndLookupMemoryLocations(
             var buffer: [reader_buffer_len]u8 = undefined;
             const chars = reader.interface.readSliceShort(&buffer) catch 0;
             const line = buffer[0..chars];
-            if (try processOneGlibcProcSelfMapsLine(
+            if (processOneGlibcProcSelfMapsLine(
                 self_maps_path,
                 libc_name_and_flavor,
                 dlsym_lookup_fn,
@@ -451,7 +451,7 @@ fn findGlibcMemoryRangeAndLookupMemoryLocations(
     maps_file = try std.Io.Dir.openFileAbsolute(io, self_maps_path, .{});
     reader = maps_file.readerStreaming(io, &reader_buf);
     while (takeSentinelOrDiscardOverlyLongLine(&reader)) |line| {
-        if (try processOneGlibcProcSelfMapsLine(
+        if (processOneGlibcProcSelfMapsLine(
             self_maps_path,
             libc_name_and_flavor,
             dlsym_lookup_fn,
@@ -471,7 +471,7 @@ fn findGlibcMemoryRangeAndLookupMemoryLocations(
             var buffer: [reader_buffer_len]u8 = undefined;
             const chars = reader.interface.readSliceShort(&buffer) catch 0;
             const line = buffer[0..chars];
-            if (try processOneGlibcProcSelfMapsLine(
+            if (processOneGlibcProcSelfMapsLine(
                 self_maps_path,
                 libc_name_and_flavor,
                 dlsym_lookup_fn,
@@ -494,68 +494,41 @@ fn processOneGlibcProcSelfMapsLine(
     line: []u8,
     check_lib_name: bool,
     debug_label: []const u8,
-) !?types.LibCInfo {
-    if (std.mem.trim(u8, line, " ").len == 0) {
-        return null;
-    }
-
-    // Parse the address range (e.g., "55b3e9c1a000-55b3e9e1a000 ...")
-    // address           perms offset  dev   inode   pathname
-    // aaaac5560000-aaaaca1fd000 r-xp 00000000 00:11e 8682241 /usr/local/bin/node
-    var slices = std.mem.splitAny(u8, line, " ");
-    const memory_range = slices.first();
-
-    const permissions = slices.next() orelse return null;
-    if (!memoryRangeHasMatchingPermissions(permissions)) {
+) ?types.LibCInfo {
+    const entry = proc.parseMapsLine(line) orelse return null;
+    if (!memoryRangeHasMatchingPermissions(entry.permissions)) {
         return null;
     }
     if (check_lib_name) {
-        if (!std.mem.endsWith(u8, slices.rest(), libc_name_and_flavor.name)) {
+        if (!std.mem.endsWith(u8, entry.path, libc_name_and_flavor.name)) {
             return null;
         }
     } else {
         // If check_lib_name is false, we are in the second pass over the /proc/self/maps file where we not only inspect
         // the shared object that looks like the libc that is used, but instead inspect every shared object. Filter the
         // memory ranges where the path ends with a string that matches ".so([.0-9]+)?".
-
-        // First, consume the remaining parts from the slices spliterator via .next() to get the file system path of the
-        // shared object.
-        _ = slices.next() orelse return null; // offset
-        _ = slices.next() orelse return null; // device
-        _ = slices.next() orelse return null; // inode
-        if (!pathLooksLikeSharedObject(slices.rest())) {
+        if (!pathLooksLikeSharedObject(entry.path)) {
             return null;
         }
     }
 
-    if (std.mem.indexOf(u8, memory_range, "-")) |range_separator_index| {
-        const start_memory_range_hex = memory_range[0..range_separator_index];
-        const end_memory_range_hex = memory_range[range_separator_index + 1 ..];
-        const start_memory_range = try std.fmt.parseInt(usize, start_memory_range_hex, 16);
-        const end_memory_range = try std.fmt.parseInt(usize, end_memory_range_hex, 16);
+    print.printDebug(
+        "attempting dlsym lookup {s} for {s} line: {s}",
+        .{ debug_label, self_maps_path, line },
+    );
+    if (dlsym_lookup_fn(libc_name_and_flavor, entry.start, entry.end)) |libc_info| {
         print.printDebug(
-            "attempting dlsym lookup {s} for {s} line: {s}",
+            "dlsym lookup {s} succeeded for {s} line: {s}",
             .{ debug_label, self_maps_path, line },
         );
-        if (dlsym_lookup_fn(
-            libc_name_and_flavor,
-            start_memory_range,
-            end_memory_range,
-        )) |libc_info| {
-            print.printDebug(
-                "dlsym lookup {s} succeeded for {s} line: {s}",
-                .{ debug_label, self_maps_path, line },
-            );
-            return libc_info;
-        } else |err| {
-            print.printDebug(
-                "dlsym lookup {s} failed for {s} line: {s} -- {}",
-                .{ debug_label, self_maps_path, line, err },
-            );
-            return null;
-        }
+        return libc_info;
+    } else |err| {
+        print.printDebug(
+            "dlsym lookup {s} failed for {s} line: {s} -- {}",
+            .{ debug_label, self_maps_path, line, err },
+        );
+        return null;
     }
-    return null;
 }
 
 test "findGlibcMemoryRangeAndLookupMemoryLocations: x86_64" {
@@ -668,6 +641,58 @@ test "findGlibcMemoryRangeAndLookupMemoryLocations: continue to read after disca
     try testing.expectEqual(__test_find_symbol_succeed_on_attempt, __test_find_symbol_actual_attempts);
 }
 
+test "findGlibcMemoryRangeAndLookupMemoryLocations: finds a libc replaced since it was mapped" {
+    const allocator = std.testing.allocator;
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(cwd_path);
+    // maps-glibc-x86_64 with " (deleted)" appended to the libc paths, as after a glibc package upgrade.
+    const absolute_path_to_maps_file = try std.fs.path.resolve(allocator, &.{ cwd_path, "unit-test-assets/proc-self-maps/maps-glibc-deleted-libc" });
+    defer allocator.free(absolute_path_to_maps_file);
+
+    // The same libc memory ranges as in maps-glibc-x86_64, found on the second attempt of the first pass.
+    __test_find_symbol_actual_attempts = 0;
+    __test_find_symbol_succeed_on_attempt = 2;
+    const libc_info = try findGlibcMemoryRangeAndLookupMemoryLocations(
+        testing.io,
+        absolute_path_to_maps_file,
+        .{
+            .flavor = .GNU,
+            .name = glibc_name,
+        },
+        mockFindSymbolsInMemoryRange,
+    );
+    try testing.expectEqual(.GNU, libc_info.flavor);
+    try test_util.expectMemoryRangeLimit(0x7fffff2e6000, libc_info.getenv_fn_ptr);
+    try test_util.expectMemoryRangeLimit(0x7fffff43c000, libc_info.setenv_fn_ptr);
+    try testing.expectEqual(__test_find_symbol_succeed_on_attempt, __test_find_symbol_actual_attempts);
+}
+
+test "findGlibcMemoryRangeAndLookupMemoryLocations: skips malformed lines" {
+    const allocator = std.testing.allocator;
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(cwd_path);
+    // maps-glibc-x86_64 with a line for libc.so.6 whose address range cannot be parsed, before the actual libc lines.
+    const absolute_path_to_maps_file = try std.fs.path.resolve(allocator, &.{ cwd_path, "unit-test-assets/proc-self-maps/maps-glibc-malformed-line" });
+    defer allocator.free(absolute_path_to_maps_file);
+
+    // The same libc memory ranges as in maps-glibc-x86_64, found on the second attempt of the first pass.
+    __test_find_symbol_actual_attempts = 0;
+    __test_find_symbol_succeed_on_attempt = 2;
+    const libc_info = try findGlibcMemoryRangeAndLookupMemoryLocations(
+        testing.io,
+        absolute_path_to_maps_file,
+        .{
+            .flavor = .GNU,
+            .name = glibc_name,
+        },
+        mockFindSymbolsInMemoryRange,
+    );
+    try testing.expectEqual(.GNU, libc_info.flavor);
+    try test_util.expectMemoryRangeLimit(0x7fffff2e6000, libc_info.getenv_fn_ptr);
+    try test_util.expectMemoryRangeLimit(0x7fffff43c000, libc_info.setenv_fn_ptr);
+    try testing.expectEqual(__test_find_symbol_succeed_on_attempt, __test_find_symbol_actual_attempts);
+}
+
 test "findGlibcMemoryRangeAndLookupMemoryLocations: continue to read after discarding overly long line in second pass" {
     const allocator = std.testing.allocator;
     const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", allocator);
@@ -757,7 +782,7 @@ fn findMuslMemoryRangeAndLookupMemoryLocations(
     var reader = maps_file.readerStreaming(io, &reader_buf);
 
     while (takeSentinelOrDiscardOverlyLongLine(&reader)) |line| {
-        if (try processOneMuslProcSelfMapsLine(
+        if (processOneMuslProcSelfMapsLine(
             self_maps_path,
             libc_name_and_flavor,
             dlsym_lookup_fn,
@@ -776,7 +801,7 @@ fn findMuslMemoryRangeAndLookupMemoryLocations(
             var buffer: [reader_buffer_len]u8 = undefined;
             const chars = reader.interface.readSliceShort(&buffer) catch 0;
             const line = buffer[0..chars];
-            if (try processOneMuslProcSelfMapsLine(
+            if (processOneMuslProcSelfMapsLine(
                 self_maps_path,
                 libc_name_and_flavor,
                 dlsym_lookup_fn,
@@ -797,53 +822,33 @@ fn processOneMuslProcSelfMapsLine(
     dlsym_lookup_fn: DlsymLookupFn,
     at_base: usize,
     line: []u8,
-) !?types.LibCInfo {
-    if (std.mem.trim(u8, line, " ").len == 0) {
+) ?types.LibCInfo {
+    const entry = proc.parseMapsLine(line) orelse return null;
+    if (!memoryRangeHasMatchingPermissions(entry.permissions)) {
         return null;
     }
 
-    // Parse the address range (e.g., "55b3e9c1a000-55b3e9e1a000 ...")
-    // address           perms offset  dev   inode   pathname
-    // aaaac5560000-aaaaca1fd000 r-xp 00000000 00:11e 8682241 /usr/local/bin/node
-    var slices = std.mem.splitAny(u8, line, " ");
-    const memory_range = slices.first();
-
-    const permissions = slices.next() orelse return null;
-    if (!memoryRangeHasMatchingPermissions(permissions)) {
-        return null;
-    }
-
-    // In contrast to the logic for glibc we are deliberately not checking for the name of the libarary here for musl,
-    // the start_memory_range == at_base check below will only let one specific memory range got into the
+    // In contrast to the logic for glibc we are deliberately not checking for the name of the library here for musl,
+    // the entry.start == at_base check below will only let one specific memory range go into the
     // dlsym_lookup_fn, so no further checks are necessary.
     // This is also the reason why there is no second-pass over /proc/self/maps where we try to find the correct
     // musl memory range by attempting dlsym_lookup_fn for every entry with matching permissions.
-    if (std.mem.indexOf(u8, memory_range, "-")) |range_separator_index| {
-        const start_memory_range_hex = memory_range[0..range_separator_index];
-        const end_memory_range_hex = memory_range[range_separator_index + 1 ..];
-        const start_memory_range = try std.fmt.parseInt(usize, start_memory_range_hex, 16);
-        if (start_memory_range == at_base) {
-            const memory_range_end = try std.fmt.parseInt(usize, end_memory_range_hex, 16);
-            if (dlsym_lookup_fn(
-                libc_name_and_flavor,
-                at_base,
-                memory_range_end,
-            )) |libc_info| {
-                print.printDebug(
-                    "dlsym lookup (musl) succeeded for {s} line: {s}",
-                    .{ self_maps_path, line },
-                );
-                return libc_info;
-            } else |err| {
-                print.printDebug(
-                    "dlsym lookup (musl) failed for {s} line: {s} -- {}",
-                    .{ self_maps_path, line, err },
-                );
-                return null;
-            }
-        }
+    if (entry.start != at_base) {
+        return null;
     }
-    return null;
+    if (dlsym_lookup_fn(libc_name_and_flavor, at_base, entry.end)) |libc_info| {
+        print.printDebug(
+            "dlsym lookup (musl) succeeded for {s} line: {s}",
+            .{ self_maps_path, line },
+        );
+        return libc_info;
+    } else |err| {
+        print.printDebug(
+            "dlsym lookup (musl) failed for {s} line: {s} -- {}",
+            .{ self_maps_path, line, err },
+        );
+        return null;
+    }
 }
 
 test "findMuslMemoryRangeAndLookupMemoryLocations: x86_64" {

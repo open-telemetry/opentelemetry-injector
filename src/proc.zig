@@ -139,6 +139,99 @@ fn takeSentinelOrDiscardOverlyLongLine(reader: *std.Io.File.Reader) ![:0]u8 {
     }
 }
 
+/// Takes the next item up to `delimiter` from `reader`, or returns null at the end of the stream. Items that do not
+/// fit the reader's buffer are skipped: callers size the buffer so that only items they do not care about can be
+/// that long.
+pub fn takeDelimiterSkippingOverlyLong(reader: *std.Io.Reader, delimiter: u8) !?[]u8 {
+    while (true) {
+        return reader.takeDelimiter(delimiter) catch |err| switch (err) {
+            // takeDelimiter leaves the stream untouched when it fails this way, so the discard starts at the first
+            // byte of the overlong item.
+            error.StreamTooLong => {
+                _ = reader.discardDelimiterInclusive(delimiter) catch |discard_err| switch (discard_err) {
+                    // An unterminated item was the last one, so there is nothing left after it.
+                    error.EndOfStream => return null,
+                    else => |e| return e,
+                };
+                continue;
+            },
+            else => |e| return e,
+        };
+    }
+}
+
+/// One line of /proc/self/maps: `<start>-<end> <permissions> <offset> <device> <inode> <path>`.
+pub const MapsEntry = struct {
+    start: usize,
+    end: usize,
+    permissions: []const u8,
+    offset: u64,
+    /// The file that is mapped, or a pseudo path such as "[heap]", or empty for anonymous mappings. The kernel appends
+    /// " (deleted)" to the path when the file has been replaced since it was mapped, which happens to a long-running
+    /// process across a package upgrade; that suffix is removed.
+    path: []const u8,
+};
+
+/// Parses one line of /proc/self/maps, or returns null when it is malformed.
+pub fn parseMapsLine(line: []const u8) ?MapsEntry {
+    var fields = std.mem.tokenizeAny(u8, line, " \t");
+    const address_range = fields.next() orelse return null;
+    const permissions = fields.next() orelse return null;
+    const offset = fields.next() orelse return null;
+    // Skip the device and inode fields.
+    for (0..2) |_| _ = fields.next() orelse return null;
+
+    const separator = std.mem.indexOfScalar(u8, address_range, '-') orelse return null;
+    const start = std.fmt.parseInt(usize, address_range[0..separator], 16) catch return null;
+    const end = std.fmt.parseInt(usize, address_range[separator + 1 ..], 16) catch return null;
+
+    const deleted_suffix = " (deleted)";
+    var path = std.mem.trim(u8, fields.rest(), " \t\r");
+    if (std.mem.endsWith(u8, path, deleted_suffix)) {
+        path = path[0 .. path.len - deleted_suffix.len];
+    }
+
+    return .{
+        .start = start,
+        .end = end,
+        .permissions = permissions,
+        .offset = std.fmt.parseInt(u64, offset, 16) catch return null,
+        .path = path,
+    };
+}
+
+test "parseMapsLine: parses file mappings" {
+    const entry = parseMapsLine("ffff8a000000-ffff8a100000 r-xp 00001000 fe:01 123 /usr/local/lib/libruby.so.3.3").?;
+    try testing.expectEqual(@as(usize, 0xffff8a000000), entry.start);
+    try testing.expectEqual(@as(usize, 0xffff8a100000), entry.end);
+    try testing.expectEqualStrings("r-xp", entry.permissions);
+    try testing.expectEqual(@as(u64, 0x1000), entry.offset);
+    try testing.expectEqualStrings("/usr/local/lib/libruby.so.3.3", entry.path);
+}
+
+test "parseMapsLine: removes the suffix of replaced files and keeps spaces in paths" {
+    const entry = parseMapsLine("1000-2000 r--p 00000000 08:01 1 /opt/jdk 8/lib/libjli.so (deleted)").?;
+    try testing.expectEqualStrings("/opt/jdk 8/lib/libjli.so", entry.path);
+}
+
+test "parseMapsLine: parses anonymous and pseudo mappings" {
+    try testing.expectEqualStrings("", parseMapsLine("ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 ").?.path);
+    try testing.expectEqualStrings("[heap]", parseMapsLine("ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 [heap]").?.path);
+}
+
+test "parseMapsLine: rejects malformed lines" {
+    for ([_][]const u8{
+        "",
+        "garbage",
+        "ffff8a000000 r--p 00000000 fe:01 123 /usr/lib/libc.so.6",
+        "ffff8a000000-zzzz r--p 00000000 fe:01 123 /usr/lib/libc.so.6",
+        "1000-2000 r--p notanoffset fe:01 123 /usr/lib/libc.so.6",
+        "1000-2000 r--p 00000000 fe:01",
+    }) |line| {
+        try testing.expect(parseMapsLine(line) == null);
+    }
+}
+
 test "initFromEnvironFile: empty /proc/self/environ" {
     defer proc_self_environ_values.reset();
     const allocator = testing.allocator;

@@ -1,17 +1,26 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+//! Reads information about the current process from procfs: the paths of the /proc/self files the injector uses,
+//! and the environment variables in /proc/self/environ, which are read without depending on libc.
+
 const builtin = @import("builtin");
 const std = @import("std");
 
-const proc_self_environ_values = @import("proc_self_environ_values.zig");
 const print = @import("print.zig");
+const proc_self_environ_values = @import("proc_self_environ_values.zig");
 const types = @import("types.zig");
 const options = @import("config_generated.zig");
 
 const testing = std.testing;
 
-const proc_self_environ_path = "/proc/self/environ";
+// Paths of the procfs files the injector reads about the current process.
+pub const self_auxv_path = "/proc/self/auxv";
+pub const self_cmdline_path = "/proc/self/cmdline";
+pub const self_environ_path = "/proc/self/environ";
+pub const self_exe_path = "/proc/self/exe";
+pub const self_maps_path = "/proc/self/maps";
+
 const otel_injector_log_level_env_var_name = options.log_level.env_name.?;
 pub const otel_injector_disabled_env_var_name = options.disabled.env_name.?;
 
@@ -31,7 +40,7 @@ pub const GetenvFn = *const fn (io: std.Io, allocator: std.mem.Allocator, name: 
 /// runs earlier and will have already surfaced any read failure at a higher log level.
 /// The caller is responsible for freeing the returned slice.
 pub fn getenv(io: std.Io, allocator: std.mem.Allocator, name: []const u8) ?[]u8 {
-    return getenvFromFile(io, allocator, proc_self_environ_path, name) catch null;
+    return getenvFromFile(io, allocator, self_environ_path, name) catch null;
 }
 
 fn getenvFromFile(io: std.Io, allocator: std.mem.Allocator, path: []const u8, name: []const u8) !?[]u8 {
@@ -68,10 +77,10 @@ fn matchEntry(entry: []const u8, name: []const u8) ?[]const u8 {
 /// libc detection, config file reading, and allow/deny filtering — all of which depend on these settings or must
 /// complete before libc is accessed. Reading /proc/self/environ directly avoids any dependency on libc at this stage.
 pub fn initFromProcSelfEnviron(io: std.Io) !void {
-    try initFromEnvironFile(io, proc_self_environ_path);
+    try initFromEnvironFile(io, self_environ_path);
 }
 
-fn initFromEnvironFile(io: std.Io, self_environ_path: []const u8) !void {
+fn initFromEnvironFile(io: std.Io, environ_path: []const u8) !void {
     proc_self_environ_values.setPid(switch (builtin.target.os.tag) {
         .linux => @intCast(std.os.linux.getpid()),
         // Note: the injector does not support any OS besides Linux, this case is only here to support running Zig unit
@@ -84,19 +93,19 @@ fn initFromEnvironFile(io: std.Io, self_environ_path: []const u8) !void {
 
     const allocator = std.heap.page_allocator;
 
-    const log_level_value = getenvFromFile(io, allocator, self_environ_path, otel_injector_log_level_env_var_name) catch |err| switch (err) {
+    const log_level_value = getenvFromFile(io, allocator, environ_path, otel_injector_log_level_env_var_name) catch |err| switch (err) {
         // AccessDenied happens when the host process has dropped privileges before the injector runs
         // (e.g. a package postinst script that switches to a service user before starting a daemon).
         // Both errors mean the same thing here: we cannot read /proc/self/environ, so we fall back to defaults.
         error.ReadFailed, error.AccessDenied => {
-            print.printWarn("Failed to read {s}", .{self_environ_path});
+            print.printWarn("Failed to read {s}", .{environ_path});
             return;
         },
         else => return err,
     };
     defer if (log_level_value) |v| allocator.free(v);
 
-    const disabled_value = getenvFromFile(io, allocator, self_environ_path, otel_injector_disabled_env_var_name) catch |err| switch (err) {
+    const disabled_value = getenvFromFile(io, allocator, environ_path, otel_injector_disabled_env_var_name) catch |err| switch (err) {
         error.ReadFailed, error.AccessDenied => null,
         else => return err,
     };

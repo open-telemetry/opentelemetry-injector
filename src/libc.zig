@@ -4,12 +4,10 @@ const testing = std.testing;
 
 const auxv = @import("auxv.zig");
 const elf = @import("elf.zig");
+const proc = @import("proc.zig");
 const print = @import("print.zig");
 const test_util = @import("test_util.zig");
 const types = @import("types.zig");
-
-const proc_self_exe_path = "/proc/self/exe";
-const proc_self_maps_path = "/proc/self/maps";
 
 const glibc_name = "libc.so.6";
 const musl_name_part = "musl";
@@ -46,7 +44,7 @@ pub const DlsymLookupFn = *const fn (LibCNameAndFlavor, usize, usize) @typeInfo(
 ///    have to support the infinite number of corner cases of the various libc flavors and versions.
 /// 3. Use the loaded libc's `dlsym` function to look up the symbols we need (getenv, setenv).
 pub fn getLibCInfo(io: std.Io, gpa: std.mem.Allocator) !types.LibCInfo {
-    return doGetLibCInfo(io, gpa, proc_self_exe_path, proc_self_maps_path);
+    return doGetLibCInfo(io, gpa, proc.self_exe_path, proc.self_maps_path);
 }
 
 fn doGetLibCInfo(io: std.Io, gpa: std.mem.Allocator, self_exe_path: []const u8, self_maps_path: []const u8) !types.LibCInfo {

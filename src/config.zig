@@ -7,7 +7,7 @@ const build_options = @import("build_options");
 const print = @import("print.zig");
 const test_util = @import("test_util.zig");
 const options = @import("config_generated.zig");
-const proc_self_environ_parser = @import("proc_self_environ_parser.zig");
+const proc = @import("proc.zig");
 
 const testing = std.testing;
 
@@ -24,7 +24,7 @@ var cached_configuration_optional: ?InjectorConfiguration = null;
 
 /// Resolves defaults, the main file, alphabetical drop-ins, and environment overrides, then caches the result per process.
 /// Missing or unreadable files and directories are skipped.
-pub fn readConfiguration(io: std.Io, allocator: std.mem.Allocator, getenv_fn: proc_self_environ_parser.GetenvFn) InjectorConfiguration {
+pub fn readConfiguration(io: std.Io, allocator: std.mem.Allocator, getenv_fn: proc.GetenvFn) InjectorConfiguration {
     if (cached_configuration_optional) |cached_configuration| {
         return cached_configuration;
     }
@@ -52,7 +52,7 @@ test "createEmptyConfiguration: safe to deinit without allocations" {
     try testing.expectEqual(@as(u32, 8), configuration.jvm_auto_instrumentation_minimum_java_major_version);
 }
 
-fn readConfigurationFromPath(io: std.Io, allocator: std.mem.Allocator, cfg_file_path: []const u8, getenv_fn: proc_self_environ_parser.GetenvFn) std.mem.Allocator.Error!InjectorConfiguration {
+fn readConfigurationFromPath(io: std.Io, allocator: std.mem.Allocator, cfg_file_path: []const u8, getenv_fn: proc.GetenvFn) std.mem.Allocator.Error!InjectorConfiguration {
     // We create a good amount of intermediate values - keys, values, comma-separated parts of strings, default config
     // values that might or might not be later overwritten, etc. It would tricky and error-prone to release each of
     // them individually at exactly the right time. Instead, we use an arena for all allocations (including the actual
@@ -519,7 +519,7 @@ fn readConfigurationFile(io: std.Io, arena_allocator: std.mem.Allocator, cfg_fil
 /// Reads configuration drop-in files from the conf.d directory. Each installed language package
 /// (e.g., opentelemetry-java-autoinstrumentation) places its configuration in this directory.
 /// Files are read in alphabetical order; later files can override earlier ones.
-fn readConfigurationDirectory(io: std.Io, arena_allocator: std.mem.Allocator, configuration: *InjectorConfiguration, getenv_fn: proc_self_environ_parser.GetenvFn) void {
+fn readConfigurationDirectory(io: std.Io, arena_allocator: std.mem.Allocator, configuration: *InjectorConfiguration, getenv_fn: proc.GetenvFn) void {
     const env_config_dir = getenv_fn(io, arena_allocator, options.config_dir.env_name.?);
     const config_dir_path = if (env_config_dir) |value| options.config_dir.environmentString(value) else options.config_dir.default_value;
 
@@ -1937,7 +1937,7 @@ test "parseLine: trailing backslash inside double quotes is literal" {
     }
 }
 
-fn readConfigurationFromEnvironment(io: std.Io, arena_allocator: std.mem.Allocator, configuration: *InjectorConfiguration, getenv_fn: proc_self_environ_parser.GetenvFn) void {
+fn readConfigurationFromEnvironment(io: std.Io, arena_allocator: std.mem.Allocator, configuration: *InjectorConfiguration, getenv_fn: proc.GetenvFn) void {
     inline for (options.file_options) |option| {
         if (comptime option.env_name != null) {
             if (getenv_fn(io, arena_allocator, option.env_name.?)) |raw| {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const std = @import("std");
-const environ = @import("proc_self_environ_parser.zig");
+const proc = @import("proc.zig");
 const print = @import("print.zig");
 const version = @import("jvm_version.zig");
 const testing = std.testing;
@@ -14,11 +14,11 @@ const testing = std.testing;
 /// JDK_ALTERNATE_VM is set, since the VM that will actually be loaded is not the bundled one we would inspect.
 /// Dealing with this would require adding logic to parse command line options for not just java, but the java
 /// tools (which prefix with -J).
-pub fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn) !?u32 {
-    return getJavaMajorVersionFromFiles(io, allocator, get_env, "/proc/self/cmdline", "/proc/self/maps");
+pub fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn) !?u32 {
+    return getJavaMajorVersionFromFiles(io, allocator, get_env, proc.self_cmdline_path, proc.self_maps_path);
 }
 
-fn getJavaMajorVersionFromFiles(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn, cmdline_path: []const u8, maps_path: []const u8) !?u32 {
+fn getJavaMajorVersionFromFiles(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn, cmdline_path: []const u8, maps_path: []const u8) !?u32 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
 
@@ -159,7 +159,7 @@ const tool_prefix = "-J";
 // the one we are looking for: the "-J" prefix, the option name, and a PATH_MAX path for the VM directory.
 const max_argument_length = 8192;
 
-fn hasAlternateVm(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn, cmdline_path: []const u8) !bool {
+fn hasAlternateVm(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn, cmdline_path: []const u8) !bool {
     if (get_env(io, allocator, "JDK_ALTERNATE_VM") != null) {
         return true;
     }

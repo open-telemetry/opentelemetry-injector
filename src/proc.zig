@@ -1,17 +1,26 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
+//! Reads information about the current process from procfs: the paths of the /proc/self files the injector uses,
+//! and the environment variables in /proc/self/environ, which are read without depending on libc.
+
 const builtin = @import("builtin");
 const std = @import("std");
 
-const proc_self_environ_values = @import("proc_self_environ_values.zig");
 const print = @import("print.zig");
+const proc_self_environ_values = @import("proc_self_environ_values.zig");
 const types = @import("types.zig");
 const options = @import("config_generated.zig");
 
 const testing = std.testing;
 
-const proc_self_environ_path = "/proc/self/environ";
+// Paths of the procfs files the injector reads about the current process.
+pub const self_auxv_path = "/proc/self/auxv";
+pub const self_cmdline_path = "/proc/self/cmdline";
+pub const self_environ_path = "/proc/self/environ";
+pub const self_exe_path = "/proc/self/exe";
+pub const self_maps_path = "/proc/self/maps";
+
 const otel_injector_log_level_env_var_name = options.log_level.env_name.?;
 pub const otel_injector_disabled_env_var_name = options.disabled.env_name.?;
 
@@ -31,7 +40,7 @@ pub const GetenvFn = *const fn (io: std.Io, allocator: std.mem.Allocator, name: 
 /// runs earlier and will have already surfaced any read failure at a higher log level.
 /// The caller is responsible for freeing the returned slice.
 pub fn getenv(io: std.Io, allocator: std.mem.Allocator, name: []const u8) ?[]u8 {
-    return getenvFromFile(io, allocator, proc_self_environ_path, name) catch null;
+    return getenvFromFile(io, allocator, self_environ_path, name) catch null;
 }
 
 fn getenvFromFile(io: std.Io, allocator: std.mem.Allocator, path: []const u8, name: []const u8) !?[]u8 {
@@ -68,10 +77,10 @@ fn matchEntry(entry: []const u8, name: []const u8) ?[]const u8 {
 /// libc detection, config file reading, and allow/deny filtering — all of which depend on these settings or must
 /// complete before libc is accessed. Reading /proc/self/environ directly avoids any dependency on libc at this stage.
 pub fn initFromProcSelfEnviron(io: std.Io) !void {
-    try initFromEnvironFile(io, proc_self_environ_path);
+    try initFromEnvironFile(io, self_environ_path);
 }
 
-fn initFromEnvironFile(io: std.Io, self_environ_path: []const u8) !void {
+fn initFromEnvironFile(io: std.Io, environ_path: []const u8) !void {
     proc_self_environ_values.setPid(switch (builtin.target.os.tag) {
         .linux => @intCast(std.os.linux.getpid()),
         // Note: the injector does not support any OS besides Linux, this case is only here to support running Zig unit
@@ -84,19 +93,19 @@ fn initFromEnvironFile(io: std.Io, self_environ_path: []const u8) !void {
 
     const allocator = std.heap.page_allocator;
 
-    const log_level_value = getenvFromFile(io, allocator, self_environ_path, otel_injector_log_level_env_var_name) catch |err| switch (err) {
+    const log_level_value = getenvFromFile(io, allocator, environ_path, otel_injector_log_level_env_var_name) catch |err| switch (err) {
         // AccessDenied happens when the host process has dropped privileges before the injector runs
         // (e.g. a package postinst script that switches to a service user before starting a daemon).
         // Both errors mean the same thing here: we cannot read /proc/self/environ, so we fall back to defaults.
         error.ReadFailed, error.AccessDenied => {
-            print.printWarn("Failed to read {s}", .{self_environ_path});
+            print.printWarn("Failed to read {s}", .{environ_path});
             return;
         },
         else => return err,
     };
     defer if (log_level_value) |v| allocator.free(v);
 
-    const disabled_value = getenvFromFile(io, allocator, self_environ_path, otel_injector_disabled_env_var_name) catch |err| switch (err) {
+    const disabled_value = getenvFromFile(io, allocator, environ_path, otel_injector_disabled_env_var_name) catch |err| switch (err) {
         error.ReadFailed, error.AccessDenied => null,
         else => return err,
     };
@@ -127,6 +136,99 @@ fn takeSentinelOrDiscardOverlyLongLine(reader: *std.Io.File.Reader) ![:0]u8 {
             return @constCast("");
         },
         else => |leftover_err| return leftover_err,
+    }
+}
+
+/// Takes the next item up to `delimiter` from `reader`, or returns null at the end of the stream. Items that do not
+/// fit the reader's buffer are skipped: callers size the buffer so that only items they do not care about can be
+/// that long.
+pub fn takeDelimiterSkippingOverlyLong(reader: *std.Io.Reader, delimiter: u8) !?[]u8 {
+    while (true) {
+        return reader.takeDelimiter(delimiter) catch |err| switch (err) {
+            // takeDelimiter leaves the stream untouched when it fails this way, so the discard starts at the first
+            // byte of the overlong item.
+            error.StreamTooLong => {
+                _ = reader.discardDelimiterInclusive(delimiter) catch |discard_err| switch (discard_err) {
+                    // An unterminated item was the last one, so there is nothing left after it.
+                    error.EndOfStream => return null,
+                    else => |e| return e,
+                };
+                continue;
+            },
+            else => |e| return e,
+        };
+    }
+}
+
+/// One line of /proc/self/maps: `<start>-<end> <permissions> <offset> <device> <inode> <path>`.
+pub const MapsEntry = struct {
+    start: usize,
+    end: usize,
+    permissions: []const u8,
+    offset: u64,
+    /// The file that is mapped, or a pseudo path such as "[heap]", or empty for anonymous mappings. The kernel appends
+    /// " (deleted)" to the path when the file has been replaced since it was mapped, which happens to a long-running
+    /// process across a package upgrade; that suffix is removed.
+    path: []const u8,
+};
+
+/// Parses one line of /proc/self/maps, or returns null when it is malformed.
+pub fn parseMapsLine(line: []const u8) ?MapsEntry {
+    var fields = std.mem.tokenizeAny(u8, line, " \t");
+    const address_range = fields.next() orelse return null;
+    const permissions = fields.next() orelse return null;
+    const offset = fields.next() orelse return null;
+    // Skip the device and inode fields.
+    for (0..2) |_| _ = fields.next() orelse return null;
+
+    const separator = std.mem.indexOfScalar(u8, address_range, '-') orelse return null;
+    const start = std.fmt.parseInt(usize, address_range[0..separator], 16) catch return null;
+    const end = std.fmt.parseInt(usize, address_range[separator + 1 ..], 16) catch return null;
+
+    const deleted_suffix = " (deleted)";
+    var path = std.mem.trim(u8, fields.rest(), " \t\r");
+    if (std.mem.endsWith(u8, path, deleted_suffix)) {
+        path = path[0 .. path.len - deleted_suffix.len];
+    }
+
+    return .{
+        .start = start,
+        .end = end,
+        .permissions = permissions,
+        .offset = std.fmt.parseInt(u64, offset, 16) catch return null,
+        .path = path,
+    };
+}
+
+test "parseMapsLine: parses file mappings" {
+    const entry = parseMapsLine("ffff8a000000-ffff8a100000 r-xp 00001000 fe:01 123 /usr/local/lib/libruby.so.3.3").?;
+    try testing.expectEqual(@as(usize, 0xffff8a000000), entry.start);
+    try testing.expectEqual(@as(usize, 0xffff8a100000), entry.end);
+    try testing.expectEqualStrings("r-xp", entry.permissions);
+    try testing.expectEqual(@as(u64, 0x1000), entry.offset);
+    try testing.expectEqualStrings("/usr/local/lib/libruby.so.3.3", entry.path);
+}
+
+test "parseMapsLine: removes the suffix of replaced files and keeps spaces in paths" {
+    const entry = parseMapsLine("1000-2000 r--p 00000000 08:01 1 /opt/jdk 8/lib/libjli.so (deleted)").?;
+    try testing.expectEqualStrings("/opt/jdk 8/lib/libjli.so", entry.path);
+}
+
+test "parseMapsLine: parses anonymous and pseudo mappings" {
+    try testing.expectEqualStrings("", parseMapsLine("ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 ").?.path);
+    try testing.expectEqualStrings("[heap]", parseMapsLine("ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 [heap]").?.path);
+}
+
+test "parseMapsLine: rejects malformed lines" {
+    for ([_][]const u8{
+        "",
+        "garbage",
+        "ffff8a000000 r--p 00000000 fe:01 123 /usr/lib/libc.so.6",
+        "ffff8a000000-zzzz r--p 00000000 fe:01 123 /usr/lib/libc.so.6",
+        "1000-2000 r--p notanoffset fe:01 123 /usr/lib/libc.so.6",
+        "1000-2000 r--p 00000000 fe:01",
+    }) |line| {
+        try testing.expect(parseMapsLine(line) == null);
     }
 }
 

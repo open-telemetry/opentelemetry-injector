@@ -10,8 +10,8 @@ const libc = @import("libc.zig");
 const jvm = @import("jvm.zig");
 const nodejs = @import("nodejs.zig");
 const print = @import("print.zig");
+const proc = @import("proc.zig");
 const proc_self_environ_values = @import("proc_self_environ_values.zig");
-const proc_self_environ_parser = @import("proc_self_environ_parser.zig");
 const python = @import("python.zig");
 const ruby = @import("ruby.zig");
 const res_attrs = @import("resource_attributes.zig");
@@ -43,7 +43,7 @@ fn initEnviron() callconv(.c) void {
     const allocator = std.heap.page_allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
 
-    proc_self_environ_parser.initFromProcSelfEnviron(io) catch |err| {
+    proc.initFromProcSelfEnviron(io) catch |err| {
         // If we fail to read the log level, we continue processing, using the default log level.
         print.printError("failed to read log level from environment: {}", .{err});
         print.printError("using default log level {}", .{print.getLogLevel()});
@@ -52,16 +52,16 @@ fn initEnviron() callconv(.c) void {
     if (proc_self_environ_values.getOtelInjectorDisabled()) {
         print.printInfo(
             "Injector has been explicitly disabled via {s}, no environment variables will be modified.",
-            .{proc_self_environ_parser.otel_injector_disabled_env_var_name},
+            .{proc.otel_injector_disabled_env_var_name},
         );
         return;
     }
 
     // Read config and evaluate allow/deny before libc detection, so that filtered-out
     // processes never attempt libc detection and never emit libc-related warnings.
-    // config.readConfiguration uses proc_self_environ_parser.getenv internally, which
+    // config.readConfiguration uses proc.getenv internally, which
     // reads /proc/self/environ directly without requiring libc.
-    var configuration = config.readConfiguration(io, allocator, proc_self_environ_parser.getenv);
+    var configuration = config.readConfiguration(io, allocator, proc.getenv);
     defer configuration.deinit(allocator);
 
     if (!evaluateAllowDeny(io, allocator, configuration)) {
@@ -342,7 +342,7 @@ fn getEnvValue(
             allocator,
             original_value,
             configuration,
-            proc_self_environ_parser.getenv,
+            proc.getenv,
         );
     } else if (std.mem.eql(u8, name, jvm.javaagent_extensions_env_var_name)) {
         return jvm.checkJvmInstrumentationAndGetModifiedJavaAgentExtensionsValue(
@@ -366,18 +366,13 @@ fn getEnvValue(
             configuration,
         );
     } else if (std.mem.eql(u8, name, ruby.rubyopt_env_var_name)) {
-        // The two Ruby env vars are a coupled pair: our RUBYOPT entry file requires its bundled OpenTelemetry
-        // dependencies from OTEL_RUBY_ADDITIONAL_GEM_PATH. If the user has pre-set the gem path, we respect
-        // their value (see below) -- so we must also skip RUBYOPT here to avoid a hybrid boot where our entry
-        // file loads but its deps resolve against the user's path (LoadError on every Ruby process).
-        if (libcGetenv(lci.getenv_fn_ptr, ruby.ruby_additional_gem_path_env_var_name) != null) {
-            print.printInfo("Skipping the injection of the Ruby OpenTelemetry auto-instrumentation because \"{s}\" is already set to a user-provided value.", .{ruby.ruby_additional_gem_path_env_var_name});
-            return null;
-        }
+        // The two Ruby env vars are a coupled pair: RUBYOPT is modified first, and stands down when the user has
+        // already set OTEL_RUBY_ADDITIONAL_GEM_PATH, which the branch below then preserves.
         return ruby.checkRubyAutoInstrumentationAgentAndGetModifiedRubyoptValue(
             io,
             allocator,
             original_value,
+            libcGetenv(lci.getenv_fn_ptr, ruby.ruby_additional_gem_path_env_var_name),
             configuration,
         );
     } else if (std.mem.eql(u8, name, ruby.ruby_additional_gem_path_env_var_name)) {

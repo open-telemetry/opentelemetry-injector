@@ -183,6 +183,26 @@
     An empty path disables only Ruby instrumentation, not [resource-attribute injection](#resource_attributes).
   examples: [/usr/lib/opentelemetry/ruby]
 
+- id: ruby_minimum_version
+  type: string
+  default: "3.3"
+  description: Minimum Ruby version eligible for auto-instrumentation.
+  file:
+    key: ruby_auto_instrumentation_minimum_ruby_version
+  env:
+    name: RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION
+    empty: default
+  empty_value: Use the default minimum version.
+  details: |-
+    Accepts `<major>.<minor>` or `<major>`, such as `3.3` or `4`, trimming surrounding spaces, tabs, carriage returns, and line feeds.
+    An invalid value logs an error and uses the default minimum version.
+    Set to `0` to skip Ruby version detection and inject into every process.
+    If the Ruby version cannot be determined, the process is treated as not being a Ruby process.
+    Processes that are not eligible, including JRuby and TruffleRuby, get the injector's `-r` flag removed from an inherited `RUBYOPT`.
+    Distributions supporting older Ruby versions can lower this threshold.
+    See [Ruby requirements and behavior](#ruby) for detection and the risks of bypassing the check.
+  examples: ["3.3", "3.2", "0"]
+
 - id: agents_env_path
   type: string
   default: /etc/opentelemetry/injector/default_env.conf

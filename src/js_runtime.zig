@@ -3,7 +3,6 @@
 
 const std = @import("std");
 
-const auxv = @import("auxv.zig");
 const elf = @import("elf.zig");
 const print = @import("print.zig");
 const test_util = @import("test_util.zig");
@@ -39,9 +38,7 @@ const libnode_prefix = "libnode.so";
 /// A program that loads Node.js later at runtime, via dlopen, is not recognized: when the injector runs, it does not
 /// have Node.js loaded yet.
 pub fn detect() JsRuntime {
-    const program_headers_address = auxv.getauxval(std.elf.AT.PHDR);
-    const program_headers_count = auxv.getauxval(std.elf.AT.PHNUM);
-    const executable = elf.ElfDynLib.openMainExecutable(program_headers_address, program_headers_count) catch |err| {
+    const executable = elf.ElfDynLib.openCurrentExecutable() catch |err| {
         print.printDebug("JavaScript runtime detection: cannot inspect the executable: {}", .{err});
         return .unknown;
     };

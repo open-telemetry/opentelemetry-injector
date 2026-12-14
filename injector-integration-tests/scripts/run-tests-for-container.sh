@@ -50,6 +50,36 @@ case "$TEST_SET" in
     ;;
 esac
 
+# The ruby-versions test set runs once per image of the current libc flavor listed in
+# injector-integration-tests/apps/ruby/images. RUBY_VERSIONS_IMAGES=<name>,<name> narrows it down to those images.
+ruby_versions_images_file="injector-integration-tests/apps/ruby/images"
+if [[ "$TEST_SET" = "ruby-versions.tests" && -z "${RUBY_VERSIONS_IMAGE:-}" ]]; then
+  failed_ruby_versions_images=()
+  while read -r name libc base_image _ <&3; do
+    if [[ -z "$name" || "$name" = \#* || "$libc" != "$LIBC" ]]; then
+      continue
+    fi
+    if [[ -n "${RUBY_VERSIONS_IMAGES:-}" && ",$RUBY_VERSIONS_IMAGES," != *",$name,"* ]]; then
+      continue
+    fi
+    echo "running test set ruby-versions.tests on $ARCH/$LIBC with the image $name"
+    if ! RUBY_VERSIONS_IMAGE="$name" injector-integration-tests/scripts/run-tests-for-container.sh; then
+      failed_ruby_versions_images+=("$name")
+    fi
+    # Each image of this test set is only used once; remove it to keep the disk from filling up. On CI, also remove
+    # its base image, since the runners have limited disk space.
+    docker rmi -f "otel-injector-test-$ARCH-$LIBC-ruby-versions-$name" > /dev/null 2>&1 || true
+    if [[ "${CI:-}" = "true" ]]; then
+      docker rmi -f "$base_image" > /dev/null 2>&1 || true
+    fi
+  done 3< "$ruby_versions_images_file"
+  if [[ ${#failed_ruby_versions_images[@]} -gt 0 ]]; then
+    echo "ruby-versions.tests failed on $ARCH/$LIBC with the images: ${failed_ruby_versions_images[*]}"
+    exit 1
+  fi
+  exit 0
+fi
+
 # Note: Runtime-independent test sets like default.tests, sdk-does-not-exist.tests, and sdk-cannot-be-accessed.tests
 # also use Node.js as the runtime for the container under test.
 test_app="nodejs"
@@ -92,7 +122,7 @@ fi
 if [[ "$TEST_SET" = "python.tests" ]]; then
   test_app="python"
 fi
-if [[ "$TEST_SET" = "ruby.tests" ]]; then
+if [[ "$TEST_SET" = "ruby.tests" || "$TEST_SET" = "ruby-versions.tests" ]]; then
   test_app="ruby"
 fi
 if [[ "$TEST_SET" = "no-libdl.tests" ]]; then
@@ -119,6 +149,9 @@ fi
 # etc.), so this is the default Dockerfile.
 dockerfile_name="injector-integration-tests/apps/nodejs/Dockerfile"
 image_name="otel-injector-test-$ARCH-$LIBC-$test_app"
+if [[ "$TEST_SET" = "ruby-versions.tests" ]]; then
+  image_name="$image_name-versions-$RUBY_VERSIONS_IMAGE"
+fi
 if [[ "$remove_java_version" = "true" ]]; then
   image_name="$image_name-binary-scan"
 fi
@@ -221,6 +254,14 @@ case "$test_app" in
     if [[ "$LIBC" = "musl" ]]; then
       base_image_run=ruby:3.3-alpine
     fi
+    if [[ "$TEST_SET" = "ruby-versions.tests" ]]; then
+      ruby_versions_entry=$(awk -v name="$RUBY_VERSIONS_IMAGE" '$1 == name { print }' "$ruby_versions_images_file")
+      if [[ -z "$ruby_versions_entry" ]]; then
+        echo "Unknown image for the ruby-versions test set: $RUBY_VERSIONS_IMAGE"
+        exit 1
+      fi
+      read -r _ _ base_image_run ruby_install <<< "$ruby_versions_entry"
+    fi
     ;;
   "no-getenv-symbol")
     dockerfile_name="injector-integration-tests/apps/no-getenv-symbol/Dockerfile"
@@ -278,6 +319,7 @@ docker build \
   --build-arg "injector_binary=${injector_binary}" \
   --build-arg "create_sdk_dummy_files_script=${create_sdk_dummy_files_script}" \
   --build-arg "remove_java_version=${remove_java_version}" \
+  --build-arg "ruby_install=${ruby_install:-none}" \
   . \
   -f "$dockerfile_name" \
   -t "$image_name"

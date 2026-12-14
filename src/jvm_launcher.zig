@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const std = @import("std");
-const environ = @import("proc_self_environ_parser.zig");
+const proc = @import("proc.zig");
 const print = @import("print.zig");
 const version = @import("jvm_version.zig");
 const testing = std.testing;
@@ -14,11 +14,11 @@ const testing = std.testing;
 /// JDK_ALTERNATE_VM is set, since the VM that will actually be loaded is not the bundled one we would inspect.
 /// Dealing with this would require adding logic to parse command line options for not just java, but the java
 /// tools (which prefix with -J).
-pub fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn) !?u32 {
-    return getJavaMajorVersionFromFiles(io, allocator, get_env, "/proc/self/cmdline", "/proc/self/maps");
+pub fn getJavaMajorVersion(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn) !?u32 {
+    return getJavaMajorVersionFromFiles(io, allocator, get_env, proc.self_cmdline_path, proc.self_maps_path);
 }
 
-fn getJavaMajorVersionFromFiles(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn, cmdline_path: []const u8, maps_path: []const u8) !?u32 {
+fn getJavaMajorVersionFromFiles(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn, cmdline_path: []const u8, maps_path: []const u8) !?u32 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
 
@@ -159,7 +159,7 @@ const tool_prefix = "-J";
 // the one we are looking for: the "-J" prefix, the option name, and a PATH_MAX path for the VM directory.
 const max_argument_length = 8192;
 
-fn hasAlternateVm(io: std.Io, allocator: std.mem.Allocator, get_env: environ.GetenvFn, cmdline_path: []const u8) !bool {
+fn hasAlternateVm(io: std.Io, allocator: std.mem.Allocator, get_env: proc.GetenvFn, cmdline_path: []const u8) !bool {
     if (get_env(io, allocator, "JDK_ALTERNATE_VM") != null) {
         return true;
     }
@@ -178,7 +178,7 @@ fn hasAlternateVm(io: std.Io, allocator: std.mem.Allocator, get_env: environ.Get
     var cmdline_reader = cmdline_file.readerStreaming(io, &buffer);
 
     // An argument too long to fit in the buffer cannot be the option we are looking for.
-    while (try takeDelimiterSkippingOverlyLong(&cmdline_reader.interface, 0)) |argument| {
+    while (try proc.takeDelimiterSkippingOverlyLong(&cmdline_reader.interface, 0)) |argument| {
         // The java tools (javac, jshell, ...) pass VM options through with a -J prefix.
         if (std.mem.startsWith(u8, argument, alternate_vm_option) or
             std.mem.startsWith(u8, argument, tool_prefix ++ alternate_vm_option))
@@ -199,7 +199,7 @@ fn findLauncher(io: std.Io, allocator: std.mem.Allocator, maps_path: []const u8)
     var reader = file.readerStreaming(io, &buffer);
 
     // A line that does not fit the buffer cannot be one we care about.
-    while (try takeDelimiterSkippingOverlyLong(&reader.interface, '\n')) |line| {
+    while (try proc.takeDelimiterSkippingOverlyLong(&reader.interface, '\n')) |line| {
         const launcher = launcherFromMapsLine(line) orelse continue;
 
         print.printDebug("JVM detection: found the launcher library below \"{s}\".", .{launcher.directory});
@@ -212,38 +212,12 @@ fn findLauncher(io: std.Io, allocator: std.mem.Allocator, maps_path: []const u8)
     return null;
 }
 
-fn takeDelimiterSkippingOverlyLong(reader: *std.Io.Reader, delimiter: u8) !?[]u8 {
-    while (true) {
-        return reader.takeDelimiter(delimiter) catch |err| switch (err) {
-            // takeDelimiter leaves the stream untouched when it fails this way, so the discard starts at the first
-            // byte of the overlong item.
-            error.StreamTooLong => {
-                _ = reader.discardDelimiterInclusive(delimiter) catch |discard_err| switch (discard_err) {
-                    // An unterminated item was the last one, so there is nothing left after it.
-                    error.EndOfStream => return null,
-                    else => |e| return e,
-                };
-                continue;
-            },
-            else => |e| return e,
-        };
-    }
-}
-
 const Launcher = struct { directory: []const u8, legacy: bool };
 
 fn launcherFromMapsLine(line: []const u8) ?Launcher {
-    // Skip the first five fields: address range, permissions, file offset, device, and inode.
-    var fields = std.mem.tokenizeAny(u8, line, " \t");
-    for (0..5) |_| _ = fields.next() orelse return null;
-
-    // Check if it's our only loaded module libjli.so. The kernel appends " (deleted)" to the path when the file
-    // has been replaced since it was mapped, which happens to a long-running JVM across a JDK package upgrade.
-    const deleted_suffix = " (deleted)";
-    var path = std.mem.trim(u8, fields.rest(), " \t\r");
-    if (std.mem.endsWith(u8, path, deleted_suffix)) {
-        path = path[0 .. path.len - deleted_suffix.len];
-    }
+    // Check if it's our only loaded module libjli.so. The path of a libjli.so replaced since it was mapped, which
+    // happens to a long-running JVM across a JDK package upgrade, has its " (deleted)" suffix removed already.
+    const path = (proc.parseMapsLine(line) orelse return null).path;
     if (!std.fs.path.isAbsolute(path) or !std.mem.eql(u8, std.fs.path.basename(path), "libjli.so")) {
         return null;
     }

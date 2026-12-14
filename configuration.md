@@ -241,6 +241,17 @@ The injector sets or prepends to `RUBYOPT` to require the auto-instrumentation g
 If `OTEL_RUBY_ADDITIONAL_GEM_PATH` is already set, the injector preserves it and also skips modifying `RUBYOPT`.
 Injecting only the require flag could otherwise make the gem look for dependencies in the user-provided path and fail with `LoadError`.
 
+The auto-instrumentation gem requires a recent Ruby.
+Loading it into an older one fails at startup, for example with a `SyntaxError` on Ruby 3.0 and a `LoadError` on Ruby 3.1, because its bundled dependencies ship native extensions only for newer Ruby versions.
+**The injector therefore modifies `RUBYOPT` and `OTEL_RUBY_ADDITIONAL_GEM_PATH` only in a CRuby process at or above the [minimum Ruby version](#ruby_minimum_version)**, which defaults to 3.3.
+
+The injector reads the version from the `ruby_api_version` symbol that CRuby exports from `libruby.so` or, for a statically linked interpreter, from the `ruby` executable itself.
+A process that exports no such symbol is not treated as Ruby; this includes JRuby and TruffleRuby, as well as shell scripts that start Ruby, such as the `ruby` wrapper on Fedora.
+A process started from such a wrapper gets its own injector, which detects the Ruby it runs.
+
+A process that is not an eligible Ruby can inherit `RUBYOPT` with the injector's `-r` flag from an instrumented parent process, for example an older Ruby started by a supported one.
+The injector removes exactly that flag again in such processes, and keeps the rest of `RUBYOPT`.
+
 See the [Ruby instrumentation documentation](https://github.com/open-telemetry/opentelemetry-ruby-instrumentation) for agent settings.
 
 ## Mapping Kubernetes Resource Attributes
@@ -297,6 +308,7 @@ Defaults below are library defaults, not package-provided settings.
 - [`nodejs_auto_instrumentation_agent_path` / `NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH`](#nodejs_agent_path)
 - [`python_auto_instrumentation_agent_path_prefix` / `PYTHON_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX`](#python_agent_path)
 - [`ruby_auto_instrumentation_agent_path_prefix` / `RUBY_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX`](#ruby_agent_path)
+- [`ruby_auto_instrumentation_minimum_ruby_version` / `RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION`](#ruby_minimum_version)
 - [`all_auto_instrumentation_agents_env_path`](#agents_env_path)
 - [`auto_instrumentation_disabled` / `OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED`](#auto_instrumentation_disabled)
 - [`include_paths` / `OTEL_INJECTOR_INCLUDE_PATHS`](#include_paths)
@@ -632,6 +644,39 @@ An empty path disables only Ruby instrumentation, not [resource-attribute inject
 **Examples:**
 
 - `ruby_auto_instrumentation_agent_path_prefix=/usr/lib/opentelemetry/ruby`
+
+[Back to options](#options)
+
+<a id="ruby_minimum_version"></a>
+
+### `ruby_auto_instrumentation_minimum_ruby_version` / `RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION`
+
+Minimum Ruby version eligible for auto-instrumentation.
+
+- Type: `string`
+- Default: `"3.3"`
+- File key: `ruby_auto_instrumentation_minimum_ruby_version`
+- Repeated file keys: `replace`
+- Environment variable: `RUBY_AUTO_INSTRUMENTATION_MINIMUM_RUBY_VERSION`
+- Environment pre-trim: true
+- Empty environment policy: `default`
+- Environment override: replaces file values when successfully parsed
+
+**Empty value:** Use the default minimum version.
+
+Accepts `<major>.<minor>` or `<major>`, such as `3.3` or `4`, trimming surrounding spaces, tabs, carriage returns, and line feeds.
+An invalid value logs an error and uses the default minimum version.
+Set to `0` to skip Ruby version detection and inject into every process.
+If the Ruby version cannot be determined, the process is treated as not being a Ruby process.
+Processes that are not eligible, including JRuby and TruffleRuby, get the injector's `-r` flag removed from an inherited `RUBYOPT`.
+Distributions supporting older Ruby versions can lower this threshold.
+See [Ruby requirements and behavior](#ruby) for detection and the risks of bypassing the check.
+
+**Examples:**
+
+- `ruby_auto_instrumentation_minimum_ruby_version=3.3`
+- `ruby_auto_instrumentation_minimum_ruby_version=3.2`
+- `ruby_auto_instrumentation_minimum_ruby_version=0`
 
 [Back to options](#options)
 

@@ -117,7 +117,7 @@ run_tests_for_architecture_and_libc_flavor() {
       fi
     fi
     local skipped=false
-    for skip_test_set in "${skip_test_sets[@]}"; do
+    for skip_test_set in ${skip_test_sets[@]+"${skip_test_sets[@]}"}; do
       if [[ "$skip_test_set" == "$test_set_name" ]]; then
         skipped=true
       fi

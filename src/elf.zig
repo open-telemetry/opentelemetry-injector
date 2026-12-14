@@ -197,19 +197,39 @@ pub const ElfDynLib = struct {
     /// Returns true if the file name of one of the ELF object's DT_NEEDED entries starts with the given prefix, for
     /// example "libnode.so" matches a dependency on "libnode.so.115", and also on "$ORIGIN/lib/libnode.so.115".
     pub fn needsLibraryWithPrefix(self: *const ElfDynLib, prefix: []const u8) bool {
-        for (self.dynamic) |entry| {
-            // DT_NEEDED holds an offset into the string table, the dynamic linker never relocates it.
-            if (entry.d_tag != std.elf.DT_NEEDED) continue;
-            const library_name = std.mem.sliceTo(self.strings + entry.d_val, 0);
-            // A DT_NEEDED entry that contains a slash is a path, only its last component is the library's file name.
-            const file_name = if (std.mem.lastIndexOfScalar(u8, library_name, '/')) |last_slash|
-                library_name[last_slash + 1 ..]
-            else
-                library_name;
+        var needed_libraries = self.neededLibraries();
+        while (needed_libraries.next()) |file_name| {
             if (std.mem.startsWith(u8, file_name, prefix)) return true;
         }
         return false;
     }
+
+    /// Iterates over the file names of the ELF object's DT_NEEDED entries, for checks that a prefix cannot express.
+    pub fn neededLibraries(self: *const ElfDynLib) NeededLibraryIterator {
+        return .{ .elf_lib = self };
+    }
+
+    pub const NeededLibraryIterator = struct {
+        elf_lib: *const ElfDynLib,
+        index: usize = 0,
+
+        /// Returns the file name of the next DT_NEEDED entry: "$ORIGIN/lib/libnode.so.115" yields "libnode.so.115".
+        pub fn next(self: *NeededLibraryIterator) ?[]const u8 {
+            while (self.index < self.elf_lib.dynamic.len) {
+                const entry = self.elf_lib.dynamic[self.index];
+                self.index += 1;
+                if (entry.d_tag != std.elf.DT_NEEDED) continue;
+                // DT_NEEDED holds an offset into the string table, the dynamic linker never relocates it.
+                const library_name = std.mem.sliceTo(self.elf_lib.strings + entry.d_val, 0);
+                // A DT_NEEDED entry that contains a slash is a path, only its last component is the library's file name.
+                return if (std.mem.lastIndexOfScalar(u8, library_name, '/')) |last_slash|
+                    library_name[last_slash + 1 ..]
+                else
+                    library_name;
+            }
+            return null;
+        }
+    };
 
     pub fn lookup(self: *const ElfDynLib, comptime T: type, name: [:0]const u8) ?T {
         if (self.lookupAddress(name)) |symbol_ptr| {

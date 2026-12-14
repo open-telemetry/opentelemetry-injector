@@ -182,7 +182,11 @@ fn detectRubyVersionOfExecutable(
 
 /// Matches the DT_NEEDED entry of libruby across distributions, with the same naming schemes as isLibruby.
 fn needsLibruby(executable: *const elf.ElfDynLib) bool {
-    return executable.needsLibraryWithPrefix("libruby.so") or executable.needsLibraryWithPrefix("libruby-");
+    var needed_libraries = executable.neededLibraries();
+    while (needed_libraries.next()) |file_name| {
+        if (isLibruby(file_name)) return true;
+    }
+    return false;
 }
 
 /// Looks for libruby in /proc/self/maps and reads the version from where it is mapped.
@@ -225,9 +229,15 @@ fn candidateFromMapsLine(line: []const u8) ?proc.MapsEntry {
 }
 
 /// Matches the shared Ruby library across distributions: libruby.so.3.3 (official images, Fedora, Alpine),
-/// libruby-3.1.so.3.1 (Debian, Ubuntu).
+/// libruby-3.1.so.3.1 (Debian, Ubuntu), and libruby3.4.so (builds with a version suffix in the program name, like
+/// --program-suffix=3.4). Other libraries whose name starts with "libruby", like librubyfoo.so, do not match.
 fn isLibruby(basename: []const u8) bool {
-    return std.mem.startsWith(u8, basename, "libruby") and std.mem.indexOf(u8, basename, ".so") != null;
+    const prefix = "libruby";
+    if (!std.mem.startsWith(u8, basename, prefix)) return false;
+    const rest = basename[prefix.len..];
+    if (rest.len == 0) return false;
+    if (rest[0] != '.' and rest[0] != '-' and !std.ascii.isDigit(rest[0])) return false;
+    return std.mem.indexOf(u8, rest, ".so") != null;
 }
 
 fn readRubyVersionFromMemory(start: usize, end: usize) ?RubyVersion {
@@ -859,6 +869,9 @@ test "candidateFromMapsLine: selects the first mapping of libruby across naming 
 
     const deleted = candidateFromMapsLine("1000-2000 r--p 00000000 08:01 1 /lib64/libruby.so.3.4 (deleted)").?;
     try testing.expectEqualStrings("/lib64/libruby.so.3.4", deleted.path);
+
+    const suffixed = candidateFromMapsLine("1000-2000 r--p 00000000 08:01 1 /usr/lib/libruby3.4.so").?;
+    try testing.expectEqualStrings("/usr/lib/libruby3.4.so", suffixed.path);
 }
 
 test "candidateFromMapsLine: skips everything else" {
@@ -870,6 +883,7 @@ test "candidateFromMapsLine: skips everything else" {
         // Other libraries.
         "ffff8a000000-ffff8a100000 r--p 00000000 fe:01 9 /usr/lib/aarch64-linux-gnu/libc.so.6",
         "ffff8a000000-ffff8a100000 r--p 00000000 fe:01 9 /usr/lib/librubberband.so.2",
+        "ffff8a000000-ffff8a100000 r--p 00000000 fe:01 9 /usr/lib/librubyfoo.so",
         // Anonymous and pseudo mappings.
         "ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 ",
         "ffff8a000000-ffff8a100000 rw-p 00000000 00:00 0 [heap]",
@@ -972,10 +986,13 @@ fn detectRubyVersionOfTestImage(needed_library: ?[]const u8) !?RubyVersion {
 test "detectRubyVersionOfExecutable: reads /proc/self/maps when the executable needs libruby" {
     try testing.expectEqualDeep(RubyVersion{ .major = 3, .minor = 1 }, (try detectRubyVersionOfTestImage("libruby.so.3.1")).?);
     try testing.expectEqualDeep(RubyVersion{ .major = 3, .minor = 1 }, (try detectRubyVersionOfTestImage("libruby-3.1.so.3.1")).?);
+    try testing.expectEqualDeep(RubyVersion{ .major = 3, .minor = 1 }, (try detectRubyVersionOfTestImage("libruby3.1.so")).?);
+    try testing.expectEqualDeep(RubyVersion{ .major = 3, .minor = 1 }, (try detectRubyVersionOfTestImage("libruby3.1.so.3.1")).?);
 }
 
 test "detectRubyVersionOfExecutable: does not read /proc/self/maps when the executable does not need libruby" {
     try testing.expect(try detectRubyVersionOfTestImage(null) == null);
     try testing.expect(try detectRubyVersionOfTestImage("libc.so.6") == null);
     try testing.expect(try detectRubyVersionOfTestImage("librubberband.so.2") == null);
+    try testing.expect(try detectRubyVersionOfTestImage("librubyfoo.so") == null);
 }

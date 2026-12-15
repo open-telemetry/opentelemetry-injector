@@ -149,7 +149,8 @@ This method requires `root` privileges.
    **Note:** Processes that run in secure-execution mode, that is, setuid/setgid programs and programs with file
    capabilities (the kernel sets `AT_SECURE` for these), inherit their environment from a less privileged user.
    For these processes, the injector ignores all of the environment variables listed above, as well as
-   `OTEL_INJECTOR_CONFIG_FILE`, `OTEL_INJECTOR_CONFIG_DIR` and `OTEL_INJECTOR_JAVAAGENT_EXTENSIONS`.
+   `OTEL_INJECTOR_CONFIG_FILE`, `OTEL_INJECTOR_CONFIG_DIR`, `OTEL_INJECTOR_JAVAAGENT_EXTENSIONS` and
+   `OTEL_INJECTOR_LOG_LEVEL`.
    The configuration is only read from `/etc/opentelemetry/injector/injector.conf` and
    `/etc/opentelemetry/injector/conf.d`.
    `OTEL_INJECTOR_DISABLED` is still honored for these processes.

@@ -688,8 +688,8 @@ fn applyAutoInstrumentationDisabledValue(trimmed_value: []const u8, source: []co
                 configuration.ruby_instrumentation_disabled = true;
             } else if (trimmed_part.len > 0) {
                 print.printWarn(
-                    "Unknown runtime in the list of disabled runtimes from {s}: \"{s}\" - this list item will be ignored.",
-                    .{ source, trimmed_part },
+                    "Unknown runtime in the list of disabled runtimes from {s} - this list item will be ignored.",
+                    .{source},
                 );
             }
         }
@@ -702,8 +702,8 @@ fn applyMinimumMajorVersionValue(setting: *u32, value: []const u8, key: []const 
     const trimmed_value = std.mem.trim(u8, value, " \t\r\n");
     setting.* = std.fmt.parseUnsigned(u32, trimmed_value, 10) catch {
         print.printWarn(
-            "Ignoring invalid value for {s} from {s}: \"{s}\" - a non-negative integer is required.",
-            .{ key, source, trimmed_value },
+            "Ignoring invalid value for {s} from {s} - a non-negative integer is required.",
+            .{ key, source },
         );
         return;
     };

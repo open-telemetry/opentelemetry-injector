@@ -42,8 +42,8 @@ export const init_array: [1]*const fn () callconv(.c) void linksection(init_sect
 
 /// Whether the process runs in secure-execution mode (AT_SECURE is set, e.g. setuid/setgid programs or programs with
 /// file capabilities). In this mode, the environment has been set by a less privileged user, so no environment variable
-/// that influences what the injector does or which files it reads must be honored (except for OTEL_INJECTOR_DISABLED,
-/// which can only switch the injector off).
+/// that influences what the injector does, which files it reads or what it logs must be honored (except for
+/// OTEL_INJECTOR_DISABLED, which can only switch the injector off).
 var secure_execution: bool = false;
 
 fn initEnviron() callconv(.c) void {
@@ -56,6 +56,14 @@ fn initEnviron() callconv(.c) void {
         print.printError("using default log level {}", .{print.getLogLevel()});
     };
 
+    secure_execution = auxv.isSecureExecution(io);
+    if (secure_execution) {
+        // OTEL_INJECTOR_LOG_LEVEL is ignored in secure-execution mode: debug log messages contain values from trusted
+        // files (e.g. the environment variables from all_auto_instrumentation_agents_env_path), which must not end up
+        // in the output of a process started by a less privileged user.
+        proc_self_environ_values.setLogLevel(.Error);
+    }
+
     if (proc_self_environ_values.getOtelInjectorDisabled()) {
         print.printInfo(
             "Injector has been explicitly disabled via {s}, no environment variables will be modified.",
@@ -63,8 +71,6 @@ fn initEnviron() callconv(.c) void {
         );
         return;
     }
-
-    secure_execution = auxv.isSecureExecution(io);
 
     // Read config and evaluate allow/deny before libc detection, so that filtered-out
     // processes never attempt libc detection and never emit libc-related warnings.

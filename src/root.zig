@@ -18,6 +18,7 @@ const res_attrs = @import("resource_attributes.zig");
 const types = @import("types.zig");
 const pattern_matcher = @import("patterns_matcher.zig");
 const args_parser = @import("args_parser.zig");
+const auxv = @import("auxv.zig");
 
 const init_section_name = switch (builtin.target.os.tag) {
     .linux => ".init_array",
@@ -39,6 +40,12 @@ fn injectorPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 
 export const init_array: [1]*const fn () callconv(.c) void linksection(init_section_name) = .{&initEnviron};
 
+/// Whether the process runs in secure-execution mode (AT_SECURE is set, e.g. setuid/setgid programs or programs with
+/// file capabilities). In this mode, the environment has been set by a less privileged user, so no environment variable
+/// that influences what the injector does or which files it reads must be honored (except for OTEL_INJECTOR_DISABLED,
+/// which can only switch the injector off).
+var secure_execution: bool = false;
+
 fn initEnviron() callconv(.c) void {
     const allocator = std.heap.page_allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -57,11 +64,13 @@ fn initEnviron() callconv(.c) void {
         return;
     }
 
+    secure_execution = auxv.isSecureExecution(io);
+
     // Read config and evaluate allow/deny before libc detection, so that filtered-out
     // processes never attempt libc detection and never emit libc-related warnings.
     // config.readConfiguration uses proc_self_environ_parser.getenv internally, which
     // reads /proc/self/environ directly without requiring libc.
-    var configuration = config.readConfiguration(io, allocator, proc_self_environ_parser.getenv);
+    var configuration = config.readConfiguration(io, allocator, proc_self_environ_parser.getenv, secure_execution);
     defer configuration.deinit(allocator);
 
     if (!evaluateAllowDeny(io, allocator, configuration)) {
@@ -348,7 +357,8 @@ fn getEnvValue(
         return jvm.checkJvmInstrumentationAndGetModifiedJavaAgentExtensionsValue(
             allocator,
             original_value,
-            libcGetenv(lci.getenv_fn_ptr, jvm.java_extension_paths_env_var_name),
+            // OTEL_INJECTOR_JAVAAGENT_EXTENSIONS is ignored in secure-execution mode, see secure_execution.
+            if (secure_execution) null else libcGetenv(lci.getenv_fn_ptr, jvm.java_extension_paths_env_var_name),
             configuration,
         );
     } else if (std.mem.eql(u8, name, nodejs.node_options_env_var_name)) {

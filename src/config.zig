@@ -148,13 +148,7 @@ pub fn readConfiguration(
 
     // In secure-execution mode, use a getenv function that never returns a value, so that none of the environment
     // variables that are used for configuration purposes can influence the configuration.
-    const config_getenv_fn: proc_self_environ_parser.GetenvFn = if (secure_execution) blk: {
-        print.printDebug(
-            "The process runs in secure-execution mode (AT_SECURE), environment variables for the injector configuration will be ignored.",
-            .{},
-        );
-        break :blk getenvIgnoreAll;
-    } else getenv_fn;
+    const config_getenv_fn: proc_self_environ_parser.GetenvFn = if (secure_execution) getenvIgnoreAll else getenv_fn;
 
     var config_file_path: []const u8 = default_config_file_path;
     const env_config_path = config_getenv_fn(io, allocator, config_file_path_env_var);

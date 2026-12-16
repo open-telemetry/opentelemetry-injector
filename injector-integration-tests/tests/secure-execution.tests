@@ -53,6 +53,15 @@ run_test_case_stderr_must_not_contain \
   "$run_as_unprivileged_user OTEL_INJECTOR_LOG_LEVEL=debug OTEL_INJECTOR_CONFIG_FILE=/root/secret.conf print-env-setuid NODE_OPTIONS" \
   "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
 
+# With OTEL_INJECTOR_LOG_LEVEL=debug honored, the injector would log 'setting "NODE_OPTIONS"=...' (and the values of
+# the variables from the trusted all_auto_instrumentation_agents_env_path file).
+run_test_case_stderr_must_not_contain \
+  'setting "NODE_OPTIONS"' \
+  "secure execution: ignores OTEL_INJECTOR_LOG_LEVEL in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_LOG_LEVEL=debug print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
 run_test_case \
   "secure execution: ignores OTEL_INJECTOR_CONFIG_DIR pointing to a root-only directory in a setuid program" \
   "." \

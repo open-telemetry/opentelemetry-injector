@@ -58,6 +58,12 @@ fn initEnviron() callconv(.c) void {
 
     secure_execution = auxv.isSecureExecution(io);
     if (secure_execution) {
+        // Print this before resetting the log level, so that it shows up with OTEL_INJECTOR_LOG_LEVEL=debug, which is
+        // exactly when a user is trying to find out why their settings have no effect.
+        print.printInfo(
+            "The process runs in secure-execution mode (AT_SECURE), environment variables for the injector configuration and OTEL_INJECTOR_LOG_LEVEL will be ignored.",
+            .{},
+        );
         // OTEL_INJECTOR_LOG_LEVEL is ignored in secure-execution mode: debug log messages contain values from trusted
         // files (e.g. the environment variables from all_auto_instrumentation_agents_env_path), which must not end up
         // in the output of a process started by a less privileged user.
@@ -117,8 +123,8 @@ fn initEnviron() callconv(.c) void {
             );
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ res_attrs.otel_resource_attributes_env_var_name, modified_resource_attributes, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ res_attrs.otel_resource_attributes_env_var_name, setenv_res },
             );
         }
     }
@@ -336,8 +342,8 @@ fn modifyEnvironmentVariable(
             );
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ name, value, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ name, setenv_res },
             );
         }
     }
@@ -455,24 +461,18 @@ fn setCustomEnvironmentVariables(
     var env_var_iterator = custom_env_vars.iterator();
     while (env_var_iterator.next()) |env_var| {
         const name = allocator.dupeSentinel(u8, env_var.key_ptr.*, 0) catch |err| {
+            // Do not print the value here: it comes from a trusted file (all_auto_instrumentation_agents_env_path),
+            // which might not be readable by the user who started the process (see secure_execution).
             print.printError(
-                "error allocating memory for name when setting custom environment variable \"{s}\"=\"{s}\" (remaining custom environment variables will be skipped): {}",
-                .{
-                    env_var.key_ptr.*,
-                    env_var.value_ptr.*,
-                    err,
-                },
+                "error allocating memory for name when setting custom environment variable {s} (remaining custom environment variables will be skipped): {}",
+                .{ env_var.key_ptr.*, err },
             );
             return;
         };
         const value = allocator.dupeSentinel(u8, env_var.value_ptr.*, 0) catch |err| {
             print.printError(
-                "error allocating memory for value when setting custom environment variable \"{s}\"=\"{s}\" (remaining custom environment variables will be skipped): {}",
-                .{
-                    env_var.key_ptr.*,
-                    env_var.value_ptr.*,
-                    err,
-                },
+                "error allocating memory for value when setting custom environment variable {s} (remaining custom environment variables will be skipped): {}",
+                .{ env_var.key_ptr.*, err },
             );
             return;
         };
@@ -481,8 +481,8 @@ fn setCustomEnvironmentVariables(
             print.printDebug("setting \"{s}\"=\"{s}\"", .{ name, value });
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ name, value, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ name, setenv_res },
             );
         }
     }

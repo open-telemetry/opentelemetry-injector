@@ -822,7 +822,10 @@ fn applyKeyValueToGeneralOptions(arena_allocator: std.mem.Allocator, key: []cons
     } else {
         // Do not print the key or the value here: the file might not be an injector configuration file at all, and
         // its content must not end up in the output of the process.
-        print.printError("ignoring unknown configuration key in {s}, line {d}", .{ _cfg_file_path, line_number });
+        print.printError("{f}", .{lineMessage(formatUnknownConfigurationKey, .{
+            .file_path = _cfg_file_path,
+            .line_number = line_number,
+        })});
     }
 }
 
@@ -903,10 +906,10 @@ fn applyKeyValueToAllAgentsEnv(_: std.mem.Allocator, key: []const u8, value: []u
     // Do not print the key or the value in log messages here: the file might not be an environment variable file at
     // all, and its content must not end up in the output of the process.
     if (!isAllowedEnvVarKey(key)) {
-        print.printWarn(
-            "the environment variable in {s}, line {d} does not match any allowed prefix from this build ({s}). ignoring.",
-            .{ _file_path, line_number, allowed_env_var_prefixes },
-        );
+        print.printWarn("{f}", .{lineMessage(formatDisallowedEnvVarPrefix, .{
+            .file_path = _file_path,
+            .line_number = line_number,
+        })});
         return;
     }
     _configuration.all_auto_instrumentation_agents_env_vars.put(key, value) catch |e| {
@@ -953,6 +956,72 @@ fn readAllAgentsEnvFile(io: std.Io, arena_allocator: std.mem.Allocator, env_file
     );
 }
 
+/// The location of a line in a configuration file. Log messages about individual lines of a configuration file
+/// identify the line only by its location, never by its content: the file might not be an injector configuration file
+/// at all, and its content must not end up in the output of the process. The functions that format these messages
+/// (formatCannotParseLine etc.) only receive a LineLocation, so they cannot print the content of the line.
+const LineLocation = struct {
+    file_path: []const u8,
+    line_number: usize,
+};
+
+const LineMessageFormatFn = fn (location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void;
+
+/// Combines a message format function and a line location into a value for a "{f}" placeholder, e.g.
+/// print.printError("{f}", .{lineMessage(formatCannotParseLine, location)}).
+fn lineMessage(comptime formatFn: LineMessageFormatFn, location: LineLocation) std.fmt.Alt(LineLocation, formatFn) {
+    return .{ .data = location };
+}
+
+fn formatCannotParseLine(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print("cannot parse line {d} in {s}, ignoring it", .{ location.line_number, location.file_path });
+}
+
+fn formatUnbalancedQuotes(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "the value in {s}, line {d} contains unbalanced or unquoted quote characters and will be used literally",
+        .{ location.file_path, location.line_number },
+    );
+}
+
+fn formatUnknownConfigurationKey(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "ignoring unknown configuration key in {s}, line {d}",
+        .{ location.file_path, location.line_number },
+    );
+}
+
+fn formatDisallowedEnvVarPrefix(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "the environment variable in {s}, line {d} does not match any allowed prefix from this build ({s}). ignoring.",
+        .{ location.file_path, location.line_number, allowed_env_var_prefixes },
+    );
+}
+
+fn expectLineMessage(comptime formatFn: LineMessageFormatFn, expected: []const u8) !void {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.print("{f}", .{lineMessage(formatFn, .{ .file_path = "/path/to/file.conf", .line_number = 42 })});
+    try testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "line messages: report the file path and the line number" {
+    try expectLineMessage(formatCannotParseLine, "cannot parse line 42 in /path/to/file.conf, ignoring it");
+    try expectLineMessage(
+        formatUnbalancedQuotes,
+        "the value in /path/to/file.conf, line 42 contains unbalanced or unquoted quote characters and will be used literally",
+    );
+    try expectLineMessage(
+        formatUnknownConfigurationKey,
+        "ignoring unknown configuration key in /path/to/file.conf, line 42",
+    );
+    try expectLineMessage(
+        formatDisallowedEnvVarPrefix,
+        "the environment variable in /path/to/file.conf, line 42 does not match any allowed prefix from this build (" ++
+            allowed_env_var_prefixes ++ "). ignoring.",
+    );
+}
+
 fn parseConfiguration(
     io: std.Io,
     arena_allocator: std.mem.Allocator,
@@ -983,6 +1052,56 @@ fn parseConfiguration(
             }
         },
     }
+}
+
+/// Records the line numbers that parseConfiguration passes to the ConfigApplier, for testing.
+const LineNumberRecorder = struct {
+    var keys: [8][]const u8 = undefined;
+    var line_numbers: [8]usize = undefined;
+    var count: usize = 0;
+
+    fn apply(_: std.mem.Allocator, key: []const u8, _: []u8, _: []const u8, line_number: usize, _: *InjectorConfiguration) void {
+        keys[count] = key;
+        line_numbers[count] = line_number;
+        count += 1;
+    }
+};
+
+test "parseConfiguration: counts lines correctly" {
+    const allocator = testing.allocator;
+
+    const overly_long_value: [max_line_length]u8 = @splat('x');
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(testing.io, .{
+        .sub_path = "lines.conf",
+        .data = "# comment\n" ++ // line 1
+            "\n" ++ // line 2
+            "first=1\n" ++ // line 3
+            "malformed line without equals sign\n" ++ // line 4
+            "overly_long=" ++ overly_long_value ++ "\n" ++ // line 5, discarded
+            "second=2\n" ++ // line 6
+            "third=3", // line 7, no trailing newline
+    });
+    const file = try tmp_dir.dir.openFile(testing.io, "lines.conf", .{});
+    defer file.close(testing.io);
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const arena_allocator = arena.allocator();
+    var configuration = try createDefaultConfiguration(arena_allocator);
+
+    LineNumberRecorder.count = 0;
+    parseConfiguration(testing.io, arena_allocator, &configuration, file, "lines.conf", LineNumberRecorder.apply);
+
+    try testing.expectEqual(3, LineNumberRecorder.count);
+    try testing.expectEqualStrings("first", LineNumberRecorder.keys[0]);
+    try testing.expectEqual(3, LineNumberRecorder.line_numbers[0]);
+    try testing.expectEqualStrings("second", LineNumberRecorder.keys[1]);
+    try testing.expectEqual(6, LineNumberRecorder.line_numbers[1]);
+    try testing.expectEqualStrings("third", LineNumberRecorder.keys[2]);
+    try testing.expectEqual(7, LineNumberRecorder.line_numbers[2]);
 }
 
 fn copyToPermanentlyAllocatedHeap(
@@ -1603,10 +1722,10 @@ fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []co
             // (or keep reading additional lines looking for a matching closing
             // quote). This parser is line-oriented, so it uses the value as-is
             // and warns instead of failing.
-            print.printWarn(
-                "the value in {s}, line {d} contains unbalanced or unquoted quote characters and will be used literally",
-                .{ cfg_file_path, line_number },
-            );
+            print.printWarn("{f}", .{lineMessage(formatUnbalancedQuotes, .{
+                .file_path = cfg_file_path,
+                .line_number = line_number,
+            })});
         }
         const value = unquoteValue(arena_allocator, value_trimmed) catch |err| {
             print.printError("error while allocating value from file {s}: {}", .{ cfg_file_path, err });
@@ -1618,7 +1737,10 @@ fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []co
         };
     } else {
         // ignore malformed lines
-        print.printError("cannot parse line {d} in {s}, ignoring it", .{ line_number, cfg_file_path });
+        print.printError("{f}", .{lineMessage(formatCannotParseLine, .{
+            .file_path = cfg_file_path,
+            .line_number = line_number,
+        })});
         return null;
     }
 }

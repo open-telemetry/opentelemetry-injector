@@ -52,6 +52,9 @@ COPY injector-integration-tests/tests/*.tests tests/
 COPY injector-integration-tests/apps/secure-execution/injector.conf common/injector.conf
 
 RUN scripts/create-config-file-directory.sh
+# A dummy Java agent, installed as /usr/lib/opentelemetry/jvm/javaagent.jar by the create_sdk_dummy_files_script. The
+# injector only checks that the file exists, since the programs under test are not JVMs.
+RUN touch no-op-agent/no-op-agent.jar
 RUN ${create_sdk_dummy_files_script}
 
 # The unprivileged user that runs the program under test.

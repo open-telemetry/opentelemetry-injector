@@ -26,6 +26,7 @@ fi
 run_as_unprivileged_user="env -i PATH=/usr/local/bin:/usr/bin:/bin setpriv --reuid=unprivileged --regid=unprivileged --clear-groups env LD_PRELOAD=libotelinject.so"
 trusted_nodejs_agent="/usr/lib/opentelemetry/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/build/src/register.js"
 user_nodejs_agent="/srv/unprivileged/agent/register.js"
+user_java_extension="/srv/unprivileged/agent/extension.jar"
 
 # --- setuid program (secure-execution mode) ---
 
@@ -92,6 +93,12 @@ run_test_case \
   "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
 
 run_test_case \
+  "secure execution: ignores OTEL_INJECTOR_JAVAAGENT_EXTENSIONS in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_JAVAAGENT_EXTENSIONS=$user_java_extension print-env-setuid OTEL_JAVAAGENT_EXTENSIONS" \
+  "euid=0 at_secure=1 OTEL_JAVAAGENT_EXTENSIONS: -"
+
+run_test_case \
   "secure execution: honors OTEL_INJECTOR_DISABLED in a setuid program" \
   "." \
   "$run_as_unprivileged_user OTEL_INJECTOR_DISABLED=true print-env-setuid NODE_OPTIONS" \
@@ -116,6 +123,12 @@ run_test_case \
   "." \
   "$run_as_unprivileged_user NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH=$user_nodejs_agent print-env NODE_OPTIONS" \
   "euid=1000 at_secure=0 NODE_OPTIONS: --require $user_nodejs_agent"
+
+run_test_case \
+  "secure execution: honors OTEL_INJECTOR_JAVAAGENT_EXTENSIONS in a regular program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_JAVAAGENT_EXTENSIONS=$user_java_extension print-env OTEL_JAVAAGENT_EXTENSIONS" \
+  "euid=1000 at_secure=0 OTEL_JAVAAGENT_EXTENSIONS: $user_java_extension"
 
 run_test_case_stderr_must_not_contain \
   "SHOULDNOTSHOW" \

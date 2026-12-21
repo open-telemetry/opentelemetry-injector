@@ -3,8 +3,7 @@
 change_type: bug_fix
 component: injector
 note: Ignore configuration environment variables in setuid/setgid programs and programs with file capabilities, and never print the content of configuration files in log messages.
-# TODO: replace with the PR number once the fix has been merged upstream.
-issues: []
+issues: [494]
 subtext: |
   Fixes GHSA-c345-qx5j-77x6. When the injector is configured in `/etc/ld.so.preload`, an unprivileged user could set
   `OTEL_INJECTOR_CONFIG_FILE` or `OTEL_INJECTOR_CONFIG_DIR` and run a setuid-root program to make the injector read

@@ -55,6 +55,9 @@ fi
 
 exit_code=0
 
+# Set by run_test_case_stderr_must_not_contain for the duration of one test case.
+forbidden_stderr_substring=""
+
 # Collects the labels of all failed test cases, one per line, so that they can be listed at the end of the test set.
 failed_test_cases=""
 
@@ -80,6 +83,8 @@ record_failed_test_case() {
 #   the test
 # - expected_stderr (optional): If provided, the test will also assert that the process's stderr output matches this
 #   value exactly. If not provided, stderr is not checked.
+#
+# See also run_test_case_stderr_must_not_contain.
 # shellcheck disable=SC2317
 run_test_case() {
   test_case_label=$1
@@ -182,6 +187,12 @@ run_test_case() {
     scripts/create-sdk-dummy-files-dotnet-optional.sh
   fi
 
+  if [ -n "$forbidden_stderr_substring" ]; then
+    capture_stderr=true
+  else
+    capture_stderr=$check_stderr
+  fi
+
   cd "$working_dir"
   if [ "$TEST_SET" = binary-validation.tests ]; then
     full_command=""
@@ -197,7 +208,7 @@ run_test_case() {
   fi
   full_command=" $full_command $test_app_command"
   set +e
-  if [ "$check_stderr" = "true" ]; then
+  if [ "$capture_stderr" = "true" ]; then
     stderr_file=$(mktemp)
     test_output=$(eval "$full_command" 2>"$stderr_file")
     test_exit_code=$?
@@ -231,6 +242,13 @@ run_test_case() {
     echo "actual stderr:   $test_stderr"
     echo "--- end of output"
     record_failed_test_case "$test_case_label (stderr mismatch)"
+  elif [ -n "$forbidden_stderr_substring" ] && stderr_contains "$test_stderr" "$forbidden_stderr_substring"; then
+    printf "${RED}test \"%s\" failed (stderr contains forbidden content):${NC}\n" "$test_case_label"
+    echo "test command: $full_command"
+    echo "stderr must not contain: $forbidden_stderr_substring"
+    echo "actual stderr:   $test_stderr"
+    echo "--- end of output"
+    record_failed_test_case "$test_case_label (stderr contains forbidden content)"
   else
     printf "${GREEN}test \"%s\" successful${NC}\n" "$test_case_label"
     if [ "${VERBOSE:-}" = "true" ]; then
@@ -239,6 +257,32 @@ run_test_case() {
       echo "--- end of output"
     fi
   fi
+}
+
+# Runs one test case like run_test_case, and additionally asserts that the process's stderr output does not contain the
+# given substring. Usage:
+#
+#   run_test_case_stderr_must_not_contain $forbidden_stderr_substring $test_case_label $working_dir $test_app_command \
+#     $expected_output $env_vars
+#
+# - forbidden_stderr_substring: the test case fails if the process's stderr output contains this string
+# - all other arguments: see run_test_case (expected_stderr is not supported, since an exact match on stderr already
+#   implies that stderr does not contain anything else)
+# The function is only invoked from the test set files sourced below.
+# shellcheck disable=SC2317,SC2329
+run_test_case_stderr_must_not_contain() {
+  forbidden_stderr_substring=$1
+  shift
+  run_test_case "$@"
+  forbidden_stderr_substring=""
+}
+
+# Returns successfully if the first argument contains the second argument as a substring.
+stderr_contains() {
+  case "$1" in
+    *"$2"*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # shellcheck source=injector-integration-tests/tests/default.tests

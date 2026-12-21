@@ -33,6 +33,13 @@ Language packages can enable their agents by installing drop-in files, such as `
 Package-provided paths are not library defaults.
 To override a package drop-in, use a later drop-in filename or an environment variable.
 
+### Secure-execution mode
+
+Processes that run in secure-execution mode, that is, setuid/setgid programs and programs with file capabilities (the kernel sets `AT_SECURE` for these), inherit their environment from a less privileged user.
+For these processes, the injector ignores all environment variables that influence its configuration, including [OTEL_INJECTOR_CONFIG_FILE](#config_file), [OTEL_INJECTOR_CONFIG_DIR](#config_dir), [OTEL_INJECTOR_JAVAAGENT_EXTENSIONS](#javaagent_extensions), and [OTEL_INJECTOR_LOG_LEVEL](#log_level).
+The configuration is only read from `/etc/opentelemetry/injector/injector.conf` and `/etc/opentelemetry/injector/conf.d`.
+[OTEL_INJECTOR_DISABLED](#disabled) is still honored for these processes.
+
 ## File syntax
 
 The main file, drop-ins, and [agent environment file](#agents_env_path) use `key=value` lines:

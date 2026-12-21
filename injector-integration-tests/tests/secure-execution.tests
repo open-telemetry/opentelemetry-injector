@@ -1,0 +1,147 @@
+# Copyright The OpenTelemetry Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Tests for the injector in secure-execution mode (AT_SECURE), see GHSA-c345-qx5j-77x6 and
+# injector-integration-tests/apps/secure-execution/Dockerfile.
+#
+# In secure-execution mode (setuid/setgid programs, programs with file capabilities), the environment has been set by a
+# less privileged user. The injector must not use environment variables to decide which files it reads or what it
+# injects; the configuration is only read from /etc/opentelemetry/injector. OTEL_INJECTOR_DISABLED is still honored.
+#
+# Each test case runs the program under test as the unprivileged user (uid 1000) with a clean environment (env -i), so
+# that neither the LD_PRELOAD of the test harness nor environment variables modified by an instrumented parent
+# process can affect the result. The injector is preloaded into the program under test only, via
+# LD_PRELOAD=libotelinject.so (see the Dockerfile for why this works for setuid programs).
+#
+# The program under test prints its effective user ID and the value of AT_SECURE, so every test case also verifies
+# that the program has actually run in secure-execution mode (euid=0 at_secure=1) or not (euid=1000 at_secure=0).
+
+# glibc only: musl ignores LD_PRELOAD in secure-execution mode and does not support /etc/ld.so.preload, so the injector
+# is never loaded into setuid programs on musl.
+if [ "${LIBC_FLAVOR:-}" != "glibc" ]; then
+  echo "Skipping secure-execution tests: these tests are glibc-specific (LIBC_FLAVOR=${LIBC_FLAVOR:-unset})"
+  return 0 2>/dev/null || true
+fi
+
+run_as_unprivileged_user="env -i PATH=/usr/local/bin:/usr/bin:/bin setpriv --reuid=unprivileged --regid=unprivileged --clear-groups env LD_PRELOAD=libotelinject.so"
+trusted_nodejs_agent="/usr/lib/opentelemetry/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/build/src/register.js"
+user_nodejs_agent="/srv/unprivileged/agent/register.js"
+user_java_extension="/srv/unprivileged/agent/extension.jar"
+
+# --- setuid program (secure-execution mode) ---
+
+run_test_case \
+  "secure execution: injects NODE_OPTIONS from the trusted configuration into a setuid program" \
+  "." \
+  "$run_as_unprivileged_user print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent" \
+  "" \
+  ""
+
+run_test_case \
+  "secure execution: ignores OTEL_INJECTOR_CONFIG_FILE pointing to a root-only file in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_FILE=/root/secret.conf print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent" \
+  "" \
+  ""
+
+run_test_case_stderr_must_not_contain \
+  "SECRET" \
+  "secure execution: does not print the content of a root-only file referenced by OTEL_INJECTOR_CONFIG_FILE, debug log level" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_LOG_LEVEL=debug OTEL_INJECTOR_CONFIG_FILE=/root/secret.conf print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+# With OTEL_INJECTOR_LOG_LEVEL=debug honored, the injector would log 'setting "NODE_OPTIONS"=...' (and the values of
+# the variables from the trusted all_auto_instrumentation_agents_env_path file).
+run_test_case_stderr_must_not_contain \
+  'setting "NODE_OPTIONS"' \
+  "secure execution: ignores OTEL_INJECTOR_LOG_LEVEL in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_LOG_LEVEL=debug print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores OTEL_INJECTOR_CONFIG_DIR pointing to a root-only directory in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_DIR=/root/secret.d print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent" \
+  "" \
+  ""
+
+run_test_case_stderr_must_not_contain \
+  "SECRET" \
+  "secure execution: does not print the content of a root-only directory referenced by OTEL_INJECTOR_CONFIG_DIR, debug log level" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_LOG_LEVEL=debug OTEL_INJECTOR_CONFIG_DIR=/root/secret.d print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores a configuration file provided by the user via OTEL_INJECTOR_CONFIG_FILE in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_FILE=/srv/unprivileged/disable-nodejs.conf print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores a configuration directory provided by the user via OTEL_INJECTOR_CONFIG_DIR in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_DIR=/srv/unprivileged/conf.d print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH=$user_nodejs_agent print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_AUTO_INSTRUMENTATION_DISABLED=nodejs print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: --require $trusted_nodejs_agent"
+
+run_test_case \
+  "secure execution: ignores OTEL_INJECTOR_JAVAAGENT_EXTENSIONS in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_JAVAAGENT_EXTENSIONS=$user_java_extension print-env-setuid OTEL_JAVAAGENT_EXTENSIONS" \
+  "euid=0 at_secure=1 OTEL_JAVAAGENT_EXTENSIONS: -"
+
+run_test_case \
+  "secure execution: honors OTEL_INJECTOR_DISABLED in a setuid program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_DISABLED=true print-env-setuid NODE_OPTIONS" \
+  "euid=0 at_secure=1 NODE_OPTIONS: -"
+
+# --- regular program (no secure-execution mode), environment variables are still honored ---
+
+run_test_case \
+  "secure execution: honors OTEL_INJECTOR_CONFIG_FILE in a regular program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_FILE=/srv/unprivileged/disable-nodejs.conf print-env NODE_OPTIONS" \
+  "euid=1000 at_secure=0 NODE_OPTIONS: -"
+
+run_test_case \
+  "secure execution: honors OTEL_INJECTOR_CONFIG_DIR in a regular program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_DIR=/srv/unprivileged/conf.d print-env NODE_OPTIONS" \
+  "euid=1000 at_secure=0 NODE_OPTIONS: --require $user_nodejs_agent"
+
+run_test_case \
+  "secure execution: honors NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH in a regular program" \
+  "." \
+  "$run_as_unprivileged_user NODEJS_AUTO_INSTRUMENTATION_AGENT_PATH=$user_nodejs_agent print-env NODE_OPTIONS" \
+  "euid=1000 at_secure=0 NODE_OPTIONS: --require $user_nodejs_agent"
+
+run_test_case \
+  "secure execution: honors OTEL_INJECTOR_JAVAAGENT_EXTENSIONS in a regular program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_JAVAAGENT_EXTENSIONS=$user_java_extension print-env OTEL_JAVAAGENT_EXTENSIONS" \
+  "euid=1000 at_secure=0 OTEL_JAVAAGENT_EXTENSIONS: $user_java_extension"
+
+run_test_case_stderr_must_not_contain \
+  "SHOULDNOTSHOW" \
+  "secure execution: does not print the content of malformed lines from a configuration file in a regular program" \
+  "." \
+  "$run_as_unprivileged_user OTEL_INJECTOR_CONFIG_FILE=/srv/unprivileged/malformed.conf print-env NODE_OPTIONS" \
+  "euid=1000 at_secure=0 NODE_OPTIONS: -"

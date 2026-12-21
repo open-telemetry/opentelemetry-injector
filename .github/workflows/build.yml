@@ -135,8 +135,6 @@ jobs:
 
       - name: Prepare release notes
         run: ./.github/workflows/scripts/prepare-release-notes.sh
-        env:
-          RELEASE_TAG: ${{ steps.github_tag.outputs.tag }}
 
       - name: debug release artifacts
         shell: bash

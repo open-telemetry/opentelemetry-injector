@@ -158,7 +158,7 @@ jobs:
             exit 1
           fi
 
-          args=(release create "$GITHUB_REF_NAME" "${files[@]}" --notes-file release-notes.md --verify-tag)
+          args=(release create "$GITHUB_REF_NAME" "${files[@]}" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag)
           if [[ "$DRAFT" == "true" ]]; then
             args+=(--draft)
           fi

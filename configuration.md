@@ -36,7 +36,8 @@ To override a package drop-in, use a later drop-in filename or an environment va
 ### Secure-execution mode
 
 Processes that run in secure-execution mode, that is, setuid/setgid programs and programs with file capabilities (the kernel sets `AT_SECURE` for these), inherit their environment from a less privileged user.
-For these processes, the injector ignores all environment variables that influence its configuration, including [OTEL_INJECTOR_CONFIG_FILE](#config_file), [OTEL_INJECTOR_CONFIG_DIR](#config_dir), [OTEL_INJECTOR_JAVAAGENT_EXTENSIONS](#javaagent_extensions), and [OTEL_INJECTOR_LOG_LEVEL](#log_level).
+For these processes, the injector ignores all environment variables that select configuration files or override configuration settings, including [OTEL_INJECTOR_CONFIG_FILE](#config_file), [OTEL_INJECTOR_CONFIG_DIR](#config_dir), [OTEL_INJECTOR_JAVAAGENT_EXTENSIONS](#javaagent_extensions), and [OTEL_INJECTOR_LOG_LEVEL](#log_level).
+The resource attribute variables ([OTEL_INJECTOR_RESOURCE_ATTRIBUTES](#resource_attributes), `OTEL_INJECTOR_K8S_*` and `OTEL_INJECTOR_SERVICE_*`) are still honored: they only add entries to `OTEL_RESOURCE_ATTRIBUTES`, which the invoking user can set directly anyway.
 The configuration is only read from `/etc/opentelemetry/injector/injector.conf` and `/etc/opentelemetry/injector/conf.d`.
 [OTEL_INJECTOR_DISABLED](#disabled) is still honored for these processes.
 

@@ -146,6 +146,15 @@ This method requires `root` privileges.
      or a comma-separated list of runtimes for which to disable auto-instrumentation, see
      [Disabling auto-instrumentation for all runtimes or specific runtimes](#disabling-auto-instrumentation-for-all-runtimes-or-specific-runtimes)
 
+   **Note:** Processes that run in secure-execution mode, that is, setuid/setgid programs and programs with file
+   capabilities (the kernel sets `AT_SECURE` for these), inherit their environment from a less privileged user.
+   For these processes, the injector ignores all of the environment variables listed above, as well as
+   `OTEL_INJECTOR_CONFIG_FILE`, `OTEL_INJECTOR_CONFIG_DIR`, `OTEL_INJECTOR_JAVAAGENT_EXTENSIONS` and
+   `OTEL_INJECTOR_LOG_LEVEL`.
+   The configuration is only read from `/etc/opentelemetry/injector/injector.conf` and
+   `/etc/opentelemetry/injector/conf.d`.
+   `OTEL_INJECTOR_DISABLED` is still honored for these processes.
+
 3. (Optional) The default env agent configuration file `/etc/opentelemetry/injector/default_env.conf` is empty (use
    `all_auto_instrumentation_agents_env_path` option to specify a different path). Environment variables added to this file
    will be passed to all agents' environments. **NOTE**: by default, environment variables which do not start with

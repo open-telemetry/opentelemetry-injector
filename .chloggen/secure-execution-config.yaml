@@ -1,0 +1,15 @@
+# Use this changelog template to create an entry for release notes.
+
+change_type: bug_fix
+component: injector
+note: Ignore configuration environment variables in setuid/setgid programs and programs with file capabilities, and never print the content of configuration files in log messages.
+issues: [494]
+subtext: |
+  Fixes GHSA-c345-qx5j-77x6. When the injector is configured in `/etc/ld.so.preload`, an unprivileged user could set
+  `OTEL_INJECTOR_CONFIG_FILE` or `OTEL_INJECTOR_CONFIG_DIR` and run a setuid-root program to make the injector read
+  arbitrary root-only files and print their content to stderr. In secure-execution mode (`AT_SECURE`), the injector
+  now ignores all environment variables that influence its configuration or log level (except
+  `OTEL_INJECTOR_DISABLED`) and only
+  reads the configuration from `/etc/opentelemetry/injector`. Log messages about configuration files now report the
+  file path and line number instead of the line content.
+change_logs: [user]

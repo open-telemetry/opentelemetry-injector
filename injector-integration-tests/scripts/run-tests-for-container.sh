@@ -92,6 +92,9 @@ fi
 if [[ "$TEST_SET" = "copy-reloc.tests" ]]; then
   test_app="copy-reloc"
 fi
+if [[ "$TEST_SET" = "secure-execution.tests" ]]; then
+  test_app="secure-execution"
+fi
 if [[ "$TEST_SET" = "empty-gnu-hash-bucket.tests" ]]; then
   test_app="empty-gnu-hash-bucket"
 fi
@@ -199,6 +202,13 @@ case "$test_app" in
   "binary-validation")
     dockerfile_name="injector-integration-tests/apps/binary-validation/Dockerfile"
     base_image_run=debian:bookworm-slim
+    ;;
+  "secure-execution")
+    dockerfile_name="injector-integration-tests/apps/secure-execution/Dockerfile"
+    base_image_build=debian:bookworm-slim
+    base_image_run=debian:bookworm-slim
+    # We do not provide a different base image depending on the libc flavor: the tests themselves skip for LIBC=musl
+    # because musl never loads preloaded libraries into programs running in secure-execution mode.
     ;;
   "copy-reloc")
     dockerfile_name="injector-integration-tests/apps/copy-reloc/Dockerfile"

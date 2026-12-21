@@ -24,7 +24,7 @@ if [ "${LIBC_FLAVOR:-}" != "glibc" ]; then
 fi
 
 run_as_unprivileged_user="env -i PATH=/usr/local/bin:/usr/bin:/bin setpriv --reuid=unprivileged --regid=unprivileged --clear-groups env LD_PRELOAD=libotelinject.so"
-trusted_nodejs_agent="/usr/lib/opentelemetry/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/build/src/register.js"
+trusted_nodejs_agent="/usr/lib/opentelemetry/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/dist/register.cjs"
 user_nodejs_agent="/srv/unprivileged/agent/register.js"
 user_java_extension="/srv/unprivileged/agent/extension.jar"
 

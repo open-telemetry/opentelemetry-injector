@@ -20,7 +20,8 @@ ARG base_image_run="debian:bookworm-slim"
 FROM ${base_image_build} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
 COPY injector-integration-tests/apps/secure-execution/print-env.c /build/print-env.c
-RUN gcc -o /build/print-env /build/print-env.c
+# Export the dummy node::Start symbol from print-env, so that the injector recognizes it as Node.js (see print-env.c).
+RUN gcc -Wl,--export-dynamic-symbol=_ZN4node5StartEiPPc -o /build/print-env /build/print-env.c
 
 FROM ${base_image_run}
 

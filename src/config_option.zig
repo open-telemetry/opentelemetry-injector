@@ -119,7 +119,7 @@ pub fn Option(comptime kind: Kind) type {
             return self.parse(allocator, value, source);
         }
 
-        pub fn warnInvalidValue(self: Self, _: []const u8, source: []const u8) void {
+        pub fn warnInvalidValue(self: Self, source: []const u8) void {
             const name = self.file_key orelse self.env_name.?;
             if (kind == .uint32) {
                 print.printWarn("Ignoring invalid value for {s} from {s} - a non-negative integer is required.", .{ name, source });

@@ -202,9 +202,10 @@ test "readConfiguration: ignores all configuration environment variables in secu
         // from all_values.conf
         "/custom/path/to/dotnet/instrumentation",
         "/custom/path/to/jvm/javaagent.jar",
+        "/custom/path/to/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/dist/register.cjs",
         // from conf.d
         "/conf.d/path/to/jvm/javaagent.jar",
-        "/conf.d/path/to/nodejs/register.js",
+        "/conf.d/path/to/nodejs/register.cjs",
         // from the environment
         "/from/env/dotnet",
         "/from/env/python",
@@ -592,7 +593,7 @@ fn applyKeyValueToGeneralOptions(arena_allocator: std.mem.Allocator, key: []cons
         if (std.mem.eql(u8, key, option.file_key.?)) {
             const parsed = option.parseFile(arena_allocator, value, cfg_file_path) catch |err| {
                 if (err == error.InvalidValue) {
-                    option.warnInvalidValue(value, cfg_file_path);
+                    option.warnInvalidValue(cfg_file_path);
                 } else {
                     print.printError("error parsing {s} value from configuration file {s}: {}", .{ key, cfg_file_path, err });
                 }
@@ -2230,7 +2231,7 @@ fn readConfigurationFromEnvironment(io: std.Io, arena_allocator: std.mem.Allocat
             if (getenv_fn(io, arena_allocator, option.env_name.?)) |raw| {
                 const parsed: ?@TypeOf(option).ValueType = option.parseEnvironment(arena_allocator, raw) catch |err| blk: {
                     if (err == error.InvalidValue) {
-                        option.warnInvalidValue(raw, option.env_name.?);
+                        option.warnInvalidValue(option.env_name.?);
                         break :blk null;
                     }
                     print.printError("Cannot allocate memory to read the injector configuration from the environment: {}", .{err});

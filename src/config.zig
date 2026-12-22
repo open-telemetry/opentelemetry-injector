@@ -18,25 +18,45 @@ const allowed_env_var_prefixes = build_options.allowed_env_var_prefixes;
 pub const InjectorConfiguration = options.Configuration;
 pub const default_jvm_auto_instrumentation_minimum_java_major_version = options.jvm_minimum_major_version.default_value;
 
-const ConfigApplier = fn (gpa: std.mem.Allocator, key: []const u8, value: []u8, file_path: []const u8, configuration: *InjectorConfiguration) void;
+const ConfigApplier = fn (gpa: std.mem.Allocator, key: []const u8, value: []u8, file_path: []const u8, line_number: usize, configuration: *InjectorConfiguration) void;
 
 var cached_configuration_optional: ?InjectorConfiguration = null;
 
 /// Resolves defaults, the main file, alphabetical drop-ins, and environment overrides, then caches the result per process.
 /// Missing or unreadable files and directories are skipped.
-pub fn readConfiguration(io: std.Io, allocator: std.mem.Allocator, getenv_fn: proc_self_environ_parser.GetenvFn) InjectorConfiguration {
+///
+/// If secure_execution is true (that is, the process runs with AT_SECURE set, because it is a setuid/setgid program
+/// or has file capabilities), the environment has been set by a less privileged user and cannot be trusted. In that
+/// case, all environment variables are ignored: the configuration is read only from the default locations
+/// (/etc/opentelemetry/injector/injector.conf and /etc/opentelemetry/injector/conf.d), and no environment variable can
+/// override settings from these files.
+pub fn readConfiguration(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    getenv_fn: proc_self_environ_parser.GetenvFn,
+    secure_execution: bool,
+) InjectorConfiguration {
     if (cached_configuration_optional) |cached_configuration| {
         return cached_configuration;
     }
 
-    const env_config_path = getenv_fn(io, allocator, options.config_file.env_name.?);
+    // In secure-execution mode, use a getenv function that never returns a value, so that none of the environment
+    // variables that are used for configuration purposes can influence the configuration.
+    const config_getenv_fn: proc_self_environ_parser.GetenvFn = if (secure_execution) getenvIgnoreAll else getenv_fn;
+
+    const env_config_path = config_getenv_fn(io, allocator, options.config_file.env_name.?);
     defer if (env_config_path) |p| allocator.free(p);
     const config_file_path = if (env_config_path) |value| options.config_file.environmentString(value) else options.config_file.default_value;
 
-    return readConfigurationFromPath(io, allocator, config_file_path, getenv_fn) catch |err| {
+    return readConfigurationFromPath(io, allocator, config_file_path, config_getenv_fn) catch |err| {
         print.printError("Cannot allocate memory while parsing configuration: {t}", .{err});
         return createEmptyConfiguration(allocator);
     };
+}
+
+/// A getenv function that ignores all environment variables, used in secure-execution mode.
+fn getenvIgnoreAll(_: std.Io, _: std.mem.Allocator, _: []const u8) ?[]u8 {
+    return null;
 }
 
 fn createEmptyConfiguration(allocator: std.mem.Allocator) InjectorConfiguration {
@@ -92,8 +112,8 @@ test "readConfiguration: should cache configuration and return same instance on 
     const original_environ = try test_util.clearStdCEnviron();
     defer test_util.resetStdCEnviron(original_environ);
 
-    const config1 = readConfiguration(testing.io, allocator, test_util.posixGetenv);
-    const config2 = readConfiguration(testing.io, allocator, test_util.posixGetenv);
+    const config1 = readConfiguration(testing.io, allocator, test_util.posixGetenv, false);
+    const config2 = readConfiguration(testing.io, allocator, test_util.posixGetenv, false);
 
     // Compare the pointer values directly to ensure the caching worked
     try testing.expectEqual(@intFromPtr(config1.dotnet_auto_instrumentation_agent_path_prefix.ptr), @intFromPtr(config2.dotnet_auto_instrumentation_agent_path_prefix.ptr));
@@ -121,7 +141,7 @@ test "readConfiguration: respects OTEL_INJECTOR_CONFIG_FILE environment variable
     const original_environ = try test_util.setStdCEnviron(&[1][]const u8{env_string});
     defer test_util.resetStdCEnviron(original_environ);
 
-    const configuration = readConfiguration(testing.io, allocator, test_util.posixGetenv);
+    const configuration = readConfiguration(testing.io, allocator, test_util.posixGetenv, false);
     // No separate deinit — cleanup is handled by the defer block above via cached_configuration_optional
 
     try testing.expectEqualStrings(
@@ -132,6 +152,106 @@ test "readConfiguration: respects OTEL_INJECTOR_CONFIG_FILE environment variable
         "/custom/path/to/jvm/javaagent.jar",
         configuration.jvm_auto_instrumentation_agent_path,
     );
+}
+
+test "readConfiguration: ignores all configuration environment variables in secure-execution mode" {
+    const allocator = testing.allocator;
+    defer {
+        if (cached_configuration_optional) |*config| {
+            config.deinit(allocator);
+        }
+        cached_configuration_optional = null;
+    }
+
+    const cwd_path = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(cwd_path);
+    const absolute_path_to_config_file =
+        try std.fs.path.resolve(allocator, &.{ cwd_path, "unit-test-assets/config/all_values.conf" });
+    defer allocator.free(absolute_path_to_config_file);
+    const absolute_path_to_config_dir =
+        try std.fs.path.resolve(allocator, &.{ cwd_path, "unit-test-assets/config/conf.d" });
+    defer allocator.free(absolute_path_to_config_dir);
+
+    const config_file_env_string =
+        try std.fmt.allocPrint(allocator, "{s}={s}", .{ options.config_file.env_name.?, absolute_path_to_config_file });
+    defer allocator.free(config_file_env_string);
+    const config_dir_env_string =
+        try std.fmt.allocPrint(allocator, "{s}={s}", .{ options.config_dir.env_name.?, absolute_path_to_config_dir });
+    defer allocator.free(config_dir_env_string);
+
+    const original_environ = try test_util.setStdCEnviron(&[_][]const u8{
+        config_file_env_string,
+        config_dir_env_string,
+        "DOTNET_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX=/from/env/dotnet",
+        "PYTHON_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX=/from/env/python",
+        "RUBY_AUTO_INSTRUMENTATION_AGENT_PATH_PREFIX=/from/env/ruby",
+        "OTEL_INJECTOR_INCLUDE_PATHS=/from/env/include",
+        "OTEL_INJECTOR_EXCLUDE_PATHS=/from/env/exclude",
+        "OTEL_INJECTOR_INCLUDE_WITH_ARGUMENTS=--from-env-include",
+        "OTEL_INJECTOR_EXCLUDE_WITH_ARGUMENTS=--from-env-exclude",
+    });
+    defer test_util.resetStdCEnviron(original_environ);
+
+    const configuration = readConfiguration(testing.io, allocator, test_util.posixGetenv, true);
+    // No separate deinit — cleanup is handled by the defer block above via cached_configuration_optional
+
+    // The configuration is read from the default locations in /etc/opentelemetry/injector, which might or might not
+    // exist on the machine running the tests. Hence, this test only verifies that no value from the files referenced
+    // by OTEL_INJECTOR_CONFIG_FILE/OTEL_INJECTOR_CONFIG_DIR and no value from the environment has been used.
+    const values_that_must_not_be_used = [_][]const u8{
+        // from all_values.conf
+        "/custom/path/to/dotnet/instrumentation",
+        "/custom/path/to/jvm/javaagent.jar",
+        "/custom/path/to/nodejs/node_modules/@opentelemetry/auto-instrumentations-node/dist/register.cjs",
+        // from conf.d
+        "/conf.d/path/to/jvm/javaagent.jar",
+        "/conf.d/path/to/nodejs/register.cjs",
+        // from the environment
+        "/from/env/dotnet",
+        "/from/env/python",
+        "/from/env/ruby",
+    };
+    const actual_values = [_][]const u8{
+        configuration.dotnet_auto_instrumentation_agent_path_prefix,
+        configuration.jvm_auto_instrumentation_agent_path,
+        configuration.nodejs_auto_instrumentation_agent_path,
+        configuration.python_auto_instrumentation_agent_path_prefix,
+        configuration.ruby_auto_instrumentation_agent_path_prefix,
+    };
+    for (actual_values) |actual| {
+        for (values_that_must_not_be_used) |forbidden| {
+            try test_util.expectWithMessage(
+                !std.mem.eql(u8, actual, forbidden),
+                "a configuration value from an untrusted source has been used in secure-execution mode",
+            );
+        }
+    }
+    const pattern_lists = [_][][]const u8{
+        configuration.include_paths,
+        configuration.exclude_paths,
+        configuration.include_with_arguments,
+        configuration.exclude_with_arguments,
+    };
+    const patterns_that_must_not_be_used = [_][]const u8{
+        // from all_values.conf
+        "/app/*",
+        "/another_dir/*",
+        // from the environment
+        "/from/env/include",
+        "/from/env/exclude",
+        "--from-env-include",
+        "--from-env-exclude",
+    };
+    for (pattern_lists) |patterns| {
+        for (patterns) |pattern| {
+            for (patterns_that_must_not_be_used) |forbidden| {
+                try test_util.expectWithMessage(
+                    !std.mem.eql(u8, pattern, forbidden),
+                    "a pattern from an untrusted source has been used in secure-execution mode",
+                );
+            }
+        }
+    }
 }
 
 test "readConfigurationFromPath: loads from the specified path" {
@@ -414,7 +534,7 @@ test "applyKeyValueToGeneralOptions: parses runtime minimum versions and retains
             var configuration = createEmptyConfiguration(testing.allocator);
             defer configuration.deinit(testing.allocator);
 
-            applyKeyValueToGeneralOptions(testing.allocator, option.file_key.?, @constCast(case.value), "test", &configuration);
+            applyKeyValueToGeneralOptions(testing.allocator, option.file_key.?, @constCast(case.value), "test", 1, &configuration);
 
             try testing.expectEqual(case.expected, @field(configuration, option.file_key.?));
         }
@@ -468,12 +588,12 @@ test "JVM minimum Java major version: reads config files and applies environment
     }
 }
 
-fn applyKeyValueToGeneralOptions(arena_allocator: std.mem.Allocator, key: []const u8, value: []u8, cfg_file_path: []const u8, configuration: *InjectorConfiguration) void {
+fn applyKeyValueToGeneralOptions(arena_allocator: std.mem.Allocator, key: []const u8, value: []u8, cfg_file_path: []const u8, line_number: usize, configuration: *InjectorConfiguration) void {
     inline for (options.file_options) |option| {
         if (std.mem.eql(u8, key, option.file_key.?)) {
             const parsed = option.parseFile(arena_allocator, value, cfg_file_path) catch |err| {
                 if (err == error.InvalidValue) {
-                    option.warnInvalidValue(value, cfg_file_path);
+                    option.warnInvalidValue(cfg_file_path);
                 } else {
                     print.printError("error parsing {s} value from configuration file {s}: {}", .{ key, cfg_file_path, err });
                 }
@@ -491,7 +611,12 @@ fn applyKeyValueToGeneralOptions(arena_allocator: std.mem.Allocator, key: []cons
             return;
         }
     }
-    print.printError("ignoring unknown configuration key in {s}: {s}={s}", .{ cfg_file_path, key, value });
+    // Do not print the key or the value here: the file might not be an injector configuration file at all, and its
+    // content must not end up in the output of the process.
+    print.printError("{f}", .{lineMessage(formatUnknownConfigurationKey, .{
+        .file_path = cfg_file_path,
+        .line_number = line_number,
+    })});
 }
 
 fn readConfigurationFile(io: std.Io, arena_allocator: std.mem.Allocator, cfg_file_path: []const u8, configuration: *InjectorConfiguration) void {
@@ -580,16 +705,18 @@ fn isRegularFileOrSymlinkToRegularFile(io: std.Io, dir: std.Io.Dir, entry: std.I
     };
 }
 
-fn applyKeyValueToAllAgentsEnv(_: std.mem.Allocator, key: []const u8, value: []u8, _file_path: []const u8, _configuration: *InjectorConfiguration) void {
+fn applyKeyValueToAllAgentsEnv(_: std.mem.Allocator, key: []const u8, value: []u8, _file_path: []const u8, line_number: usize, _configuration: *InjectorConfiguration) void {
+    // Do not print the key or the value in log messages here: the file might not be an environment variable file at
+    // all, and its content must not end up in the output of the process.
     if (!isAllowedEnvVarKey(key)) {
-        print.printWarn(
-            "environment variable {s} does not match any allowed prefix from this build ({s}). ignoring.",
-            .{ key, allowed_env_var_prefixes },
-        );
+        print.printWarn("{f}", .{lineMessage(formatDisallowedEnvVarPrefix, .{
+            .file_path = _file_path,
+            .line_number = line_number,
+        })});
         return;
     }
     _configuration.all_auto_instrumentation_agents_env_vars.put(key, value) catch |e| {
-        print.printError("error storing environment variable {s} from file {s}: {}", .{ key, _file_path, e });
+        print.printError("error storing the environment variable from {s}, line {d}: {}", .{ _file_path, line_number, e });
     };
 }
 
@@ -632,6 +759,72 @@ fn readAllAgentsEnvFile(io: std.Io, arena_allocator: std.mem.Allocator, env_file
     );
 }
 
+/// The location of a line in a configuration file. Log messages about individual lines of a configuration file
+/// identify the line only by its location, never by its content: the file might not be an injector configuration file
+/// at all, and its content must not end up in the output of the process. The functions that format these messages
+/// (formatCannotParseLine etc.) only receive a LineLocation, so they cannot print the content of the line.
+const LineLocation = struct {
+    file_path: []const u8,
+    line_number: usize,
+};
+
+const LineMessageFormatFn = fn (location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void;
+
+/// Combines a message format function and a line location into a value for a "{f}" placeholder, e.g.
+/// print.printError("{f}", .{lineMessage(formatCannotParseLine, location)}).
+fn lineMessage(comptime formatFn: LineMessageFormatFn, location: LineLocation) std.fmt.Alt(LineLocation, formatFn) {
+    return .{ .data = location };
+}
+
+fn formatCannotParseLine(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print("cannot parse line {d} in {s}, ignoring it", .{ location.line_number, location.file_path });
+}
+
+fn formatUnbalancedQuotes(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "the value in {s}, line {d} contains unbalanced or unquoted quote characters and will be used literally",
+        .{ location.file_path, location.line_number },
+    );
+}
+
+fn formatUnknownConfigurationKey(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "ignoring unknown configuration key in {s}, line {d}",
+        .{ location.file_path, location.line_number },
+    );
+}
+
+fn formatDisallowedEnvVarPrefix(location: LineLocation, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print(
+        "the environment variable in {s}, line {d} does not match any allowed prefix from this build ({s}). ignoring.",
+        .{ location.file_path, location.line_number, allowed_env_var_prefixes },
+    );
+}
+
+fn expectLineMessage(comptime formatFn: LineMessageFormatFn, expected: []const u8) !void {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writer.print("{f}", .{lineMessage(formatFn, .{ .file_path = "/path/to/file.conf", .line_number = 42 })});
+    try testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "line messages: report the file path and the line number" {
+    try expectLineMessage(formatCannotParseLine, "cannot parse line 42 in /path/to/file.conf, ignoring it");
+    try expectLineMessage(
+        formatUnbalancedQuotes,
+        "the value in /path/to/file.conf, line 42 contains unbalanced or unquoted quote characters and will be used literally",
+    );
+    try expectLineMessage(
+        formatUnknownConfigurationKey,
+        "ignoring unknown configuration key in /path/to/file.conf, line 42",
+    );
+    try expectLineMessage(
+        formatDisallowedEnvVarPrefix,
+        "the environment variable in /path/to/file.conf, line 42 does not match any allowed prefix from this build (" ++
+            allowed_env_var_prefixes ++ "). ignoring.",
+    );
+}
+
 fn parseConfiguration(
     io: std.Io,
     arena_allocator: std.mem.Allocator,
@@ -642,9 +835,11 @@ fn parseConfiguration(
 ) void {
     var buf: [max_line_length]u8 = undefined;
     var reader = config_file.reader(io, &buf);
+    var line_number: usize = 0;
     while (takeSentinelOrDiscardOverlyLongLine(&reader, cfg_file_path)) |line| {
-        if (parseLine(arena_allocator, line, cfg_file_path)) |kv| {
-            applyKeyValueToConfig(arena_allocator, kv.key, kv.value, cfg_file_path, configuration);
+        line_number += 1;
+        if (parseLine(arena_allocator, line, cfg_file_path, line_number)) |kv| {
+            applyKeyValueToConfig(arena_allocator, kv.key, kv.value, cfg_file_path, line_number, configuration);
         }
     } else |err| switch (err) {
         error.ReadFailed => {
@@ -655,11 +850,61 @@ fn parseConfiguration(
         error.EndOfStream => {
             var buffer: [max_line_length]u8 = undefined;
             const chars = reader.interface.readSliceShort(&buffer) catch 0;
-            if (parseLine(arena_allocator, buffer[0..chars], cfg_file_path)) |kv| {
-                applyKeyValueToConfig(arena_allocator, kv.key, kv.value, cfg_file_path, configuration);
+            if (parseLine(arena_allocator, buffer[0..chars], cfg_file_path, line_number + 1)) |kv| {
+                applyKeyValueToConfig(arena_allocator, kv.key, kv.value, cfg_file_path, line_number + 1, configuration);
             }
         },
     }
+}
+
+/// Records the line numbers that parseConfiguration passes to the ConfigApplier, for testing.
+const LineNumberRecorder = struct {
+    var keys: [8][]const u8 = undefined;
+    var line_numbers: [8]usize = undefined;
+    var count: usize = 0;
+
+    fn apply(_: std.mem.Allocator, key: []const u8, _: []u8, _: []const u8, line_number: usize, _: *InjectorConfiguration) void {
+        keys[count] = key;
+        line_numbers[count] = line_number;
+        count += 1;
+    }
+};
+
+test "parseConfiguration: counts lines correctly" {
+    const allocator = testing.allocator;
+
+    const overly_long_value: [max_line_length]u8 = @splat('x');
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(testing.io, .{
+        .sub_path = "lines.conf",
+        .data = "# comment\n" ++ // line 1
+            "\n" ++ // line 2
+            "first=1\n" ++ // line 3
+            "malformed line without equals sign\n" ++ // line 4
+            "overly_long=" ++ overly_long_value ++ "\n" ++ // line 5, discarded
+            "second=2\n" ++ // line 6
+            "third=3", // line 7, no trailing newline
+    });
+    const file = try tmp_dir.dir.openFile(testing.io, "lines.conf", .{});
+    defer file.close(testing.io);
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const arena_allocator = arena.allocator();
+    var configuration = try createDefaultConfiguration(arena_allocator);
+
+    LineNumberRecorder.count = 0;
+    parseConfiguration(testing.io, arena_allocator, &configuration, file, "lines.conf", LineNumberRecorder.apply);
+
+    try testing.expectEqual(3, LineNumberRecorder.count);
+    try testing.expectEqualStrings("first", LineNumberRecorder.keys[0]);
+    try testing.expectEqual(3, LineNumberRecorder.line_numbers[0]);
+    try testing.expectEqualStrings("second", LineNumberRecorder.keys[1]);
+    try testing.expectEqual(6, LineNumberRecorder.line_numbers[1]);
+    try testing.expectEqualStrings("third", LineNumberRecorder.keys[2]);
+    try testing.expectEqual(7, LineNumberRecorder.line_numbers[2]);
 }
 
 fn copyToPermanentlyAllocatedHeap(
@@ -1238,7 +1483,10 @@ test "hasUnbalancedQuotes: stray or unmatched quotes" {
 /// Parses a single line from a configuration file.
 /// Returns a key-value pair if the line is a valid key-value pair, and null for empty
 /// lines, comments and invalid lines.
-fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []const u8) ?struct {
+///
+/// Log messages must never contain the content of the line (only the file path and the line number), since the file
+/// might not be an injector configuration file at all, and its content must not end up in the output of the process.
+fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []const u8, line_number: usize) ?struct {
     key: []const u8,
     value: []u8,
 } {
@@ -1266,10 +1514,10 @@ fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []co
             // (or keep reading additional lines looking for a matching closing
             // quote). This parser is line-oriented, so it uses the value as-is
             // and warns instead of failing.
-            print.printWarn(
-                "value for key \"{s}\" in {s} contains unbalanced or unquoted quote characters and will be used literally: {s}",
-                .{ key, cfg_file_path, value_trimmed },
-            );
+            print.printWarn("{f}", .{lineMessage(formatUnbalancedQuotes, .{
+                .file_path = cfg_file_path,
+                .line_number = line_number,
+            })});
         }
         const value = unquoteValue(arena_allocator, value_trimmed) catch |err| {
             print.printError("error while allocating value from file {s}: {}", .{ cfg_file_path, err });
@@ -1281,7 +1529,10 @@ fn parseLine(arena_allocator: std.mem.Allocator, line: []u8, cfg_file_path: []co
         };
     } else {
         // ignore malformed lines
-        print.printError("cannot parse line in {s}: \"{s}\"", .{ cfg_file_path, line });
+        print.printError("{f}", .{lineMessage(formatCannotParseLine, .{
+            .file_path = cfg_file_path,
+            .line_number = line_number,
+        })});
         return null;
     }
 }
@@ -1292,6 +1543,7 @@ test "parseLine: empty line" {
         allocator,
         "",
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result == null, "parseLine(\"\") returns null");
 }
@@ -1304,6 +1556,7 @@ test "parseLine: whitespace only" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result == null, "parseLine(whitespace) returns null");
 }
@@ -1316,6 +1569,7 @@ test "parseLine: full line comment" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result == null, "parseLine(full line comment) returns null");
 }
@@ -1328,6 +1582,7 @@ test "parseLine: end of line comment" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(end-of-line comment) returns key-value");
     if (result) |kv| {
@@ -1346,6 +1601,7 @@ test "parseLine: valid key-value pair for unknown key" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(key-value pair/unknown key) returns key-value");
     if (result) |kv| {
@@ -1364,6 +1620,7 @@ test "parseLine: valid key-value pair for known key" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(key-value pair/known key) returns key-value");
     if (result) |kv| {
@@ -1382,6 +1639,7 @@ test "parseLine: valid key-value pair for known key with end-of-line comment" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(key-value pair/known key/eol comment) returns key-value");
     if (result) |kv| {
@@ -1400,6 +1658,7 @@ test "parseLine: valid key-value pair with whitespace" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(key-value pair/known key/whitespace) returns key-value");
     if (result) |kv| {
@@ -1418,6 +1677,7 @@ test "parseLine: multiple equals characters" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(key-value pair/known key/multiple equals) returns key-value");
     if (result) |kv| {
@@ -1436,6 +1696,7 @@ test "parseLine: invalid line (no = character)" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result == null, "parseLine(invalid line) returns null");
 }
@@ -1448,6 +1709,7 @@ test "parseLine: invalid line (line too long)" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result == null, "parseLine(invalid line) returns null");
 }
@@ -1460,6 +1722,7 @@ test "parseLine: strips surrounding double quotes from value" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(double-quoted value) returns key-value");
     if (result) |kv| {
@@ -1478,6 +1741,7 @@ test "parseLine: strips surrounding single quotes from value" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single-quoted value) returns key-value");
     if (result) |kv| {
@@ -1498,6 +1762,7 @@ test "parseLine: strips surrounding quotes around whitespace" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(quoted value with padding) returns key-value");
     if (result) |kv| {
@@ -1516,6 +1781,7 @@ test "parseLine: preserves inner quotes and only strips one surrounding pair" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(nested quotes) returns key-value");
     if (result) |kv| {
@@ -1534,6 +1800,7 @@ test "parseLine: preserves unbalanced quotes" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(unbalanced quote) returns key-value");
     if (result) |kv| {
@@ -1552,6 +1819,7 @@ test "parseLine: preserves mismatched quote characters" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(mismatched quote types) returns key-value");
     if (result) |kv| {
@@ -1570,6 +1838,7 @@ test "parseLine: empty double-quoted value becomes empty string" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(empty quoted value) returns key-value");
     if (result) |kv| {
@@ -1588,6 +1857,7 @@ test "parseLine: single quote character is preserved" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single quote char) returns key-value");
     if (result) |kv| {
@@ -1606,6 +1876,7 @@ test "parseLine: quoted value with commas is preserved verbatim" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(quoted headers) returns key-value");
     if (result) |kv| {
@@ -1624,6 +1895,7 @@ test "parseLine: empty single-quoted value" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(empty single-quoted) returns key-value");
     if (result) |kv| {
@@ -1642,6 +1914,7 @@ test "parseLine: unbalanced single quote is preserved" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(unbalanced single quote) returns key-value");
     if (result) |kv| {
@@ -1662,6 +1935,7 @@ test "parseLine: double quote escapes an inner double quote" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\\") returns key-value");
     if (result) |kv| {
@@ -1680,6 +1954,7 @@ test "parseLine: double quote escapes a backslash" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\\\) returns key-value");
     if (result) |kv| {
@@ -1698,6 +1973,7 @@ test "parseLine: double quote escapes a dollar sign" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\$) returns key-value");
     if (result) |kv| {
@@ -1716,6 +1992,7 @@ test "parseLine: double quote escapes a backtick" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\`) returns key-value");
     if (result) |kv| {
@@ -1735,6 +2012,7 @@ test "parseLine: double-quoted \\n is a literal two-character sequence" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\n literal) returns key-value");
     if (result) |kv| {
@@ -1753,6 +2031,7 @@ test "parseLine: double-quoted \\t is a literal two-character sequence" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\t literal) returns key-value");
     if (result) |kv| {
@@ -1772,6 +2051,7 @@ test "parseLine: double-quoted unknown escape stays literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\z literal) returns key-value");
     if (result) |kv| {
@@ -1790,6 +2070,7 @@ test "parseLine: escaped quote as sole content produces a single quote character
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(escaped quote only) returns key-value");
     if (result) |kv| {
@@ -1808,6 +2089,7 @@ test "parseLine: mixed escapes \\\\ then \\\"" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(\\\\\\\") returns key-value");
     if (result) |kv| {
@@ -1828,6 +2110,7 @@ test "parseLine: single-quoted backslash-quote is literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single-quoted \\\") returns key-value");
     if (result) |kv| {
@@ -1846,6 +2129,7 @@ test "parseLine: single-quoted double backslash is literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single-quoted \\\\) returns key-value");
     if (result) |kv| {
@@ -1864,6 +2148,7 @@ test "parseLine: single-quoted dollar sign is literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single-quoted $) returns key-value");
     if (result) |kv| {
@@ -1882,6 +2167,7 @@ test "parseLine: single-quoted backslash-n is literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(single-quoted \\n literal) returns key-value");
     if (result) |kv| {
@@ -1907,6 +2193,7 @@ test "parseLine: unquoted value with interior double quote is preserved literall
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(interior stray quote) returns key-value");
     if (result) |kv| {
@@ -1927,6 +2214,7 @@ test "parseLine: trailing backslash inside double quotes is literal" {
         allocator,
         line,
         "/path/to/configuration",
+        1,
     );
     try test_util.expectWithMessage(result != null, "parseLine(trailing backslash) returns key-value");
     if (result) |kv| {
@@ -1943,7 +2231,7 @@ fn readConfigurationFromEnvironment(io: std.Io, arena_allocator: std.mem.Allocat
             if (getenv_fn(io, arena_allocator, option.env_name.?)) |raw| {
                 const parsed: ?@TypeOf(option).ValueType = option.parseEnvironment(arena_allocator, raw) catch |err| blk: {
                     if (err == error.InvalidValue) {
-                        option.warnInvalidValue(raw, option.env_name.?);
+                        option.warnInvalidValue(option.env_name.?);
                         break :blk null;
                     }
                     print.printError("Cannot allocate memory to read the injector configuration from the environment: {}", .{err});

@@ -18,6 +18,7 @@ const res_attrs = @import("resource_attributes.zig");
 const types = @import("types.zig");
 const pattern_matcher = @import("patterns_matcher.zig");
 const args_parser = @import("args_parser.zig");
+const auxv = @import("auxv.zig");
 
 const init_section_name = switch (builtin.target.os.tag) {
     .linux => ".init_array",
@@ -39,6 +40,12 @@ fn injectorPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 
 export const init_array: [1]*const fn () callconv(.c) void linksection(init_section_name) = .{&initEnviron};
 
+/// Whether the process runs in secure-execution mode (AT_SECURE is set, e.g. setuid/setgid programs or programs with
+/// file capabilities). In this mode, the environment has been set by a less privileged user, so no environment variable
+/// that influences what the injector does, which files it reads or what it logs must be honored (except for
+/// OTEL_INJECTOR_DISABLED, which can only switch the injector off).
+var secure_execution: bool = false;
+
 fn initEnviron() callconv(.c) void {
     const allocator = std.heap.page_allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -48,6 +55,20 @@ fn initEnviron() callconv(.c) void {
         print.printError("failed to read log level from environment: {}", .{err});
         print.printError("using default log level {}", .{print.getLogLevel()});
     };
+
+    secure_execution = auxv.isSecureExecution(io);
+    if (secure_execution) {
+        // Print this before resetting the log level, so that it shows up with OTEL_INJECTOR_LOG_LEVEL=debug, which is
+        // exactly when a user is trying to find out why their settings have no effect.
+        print.printInfo(
+            "The process runs in secure-execution mode (AT_SECURE), environment variables for the injector configuration and OTEL_INJECTOR_LOG_LEVEL will be ignored.",
+            .{},
+        );
+        // OTEL_INJECTOR_LOG_LEVEL is ignored in secure-execution mode: debug log messages contain values from trusted
+        // files (e.g. the environment variables from all_auto_instrumentation_agents_env_path), which must not end up
+        // in the output of a process started by a less privileged user.
+        proc_self_environ_values.setLogLevel(.Error);
+    }
 
     if (proc_self_environ_values.getOtelInjectorDisabled()) {
         print.printInfo(
@@ -61,7 +82,7 @@ fn initEnviron() callconv(.c) void {
     // processes never attempt libc detection and never emit libc-related warnings.
     // config.readConfiguration uses proc_self_environ_parser.getenv internally, which
     // reads /proc/self/environ directly without requiring libc.
-    var configuration = config.readConfiguration(io, allocator, proc_self_environ_parser.getenv);
+    var configuration = config.readConfiguration(io, allocator, proc_self_environ_parser.getenv, secure_execution);
     defer configuration.deinit(allocator);
 
     if (!evaluateAllowDeny(io, allocator, configuration)) {
@@ -102,8 +123,8 @@ fn initEnviron() callconv(.c) void {
             );
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ res_attrs.otel_resource_attributes_env_var_name, modified_resource_attributes, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ res_attrs.otel_resource_attributes_env_var_name, setenv_res },
             );
         }
     }
@@ -321,8 +342,8 @@ fn modifyEnvironmentVariable(
             );
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ name, value, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ name, setenv_res },
             );
         }
     }
@@ -348,7 +369,8 @@ fn getEnvValue(
         return jvm.checkJvmInstrumentationAndGetModifiedJavaAgentExtensionsValue(
             allocator,
             original_value,
-            libcGetenv(lci.getenv_fn_ptr, jvm.java_extension_paths_env_var_name),
+            // OTEL_INJECTOR_JAVAAGENT_EXTENSIONS is ignored in secure-execution mode, see secure_execution.
+            if (secure_execution) null else libcGetenv(lci.getenv_fn_ptr, jvm.java_extension_paths_env_var_name),
             configuration,
         );
     } else if (std.mem.eql(u8, name, nodejs.node_options_env_var_name)) {
@@ -439,24 +461,18 @@ fn setCustomEnvironmentVariables(
     var env_var_iterator = custom_env_vars.iterator();
     while (env_var_iterator.next()) |env_var| {
         const name = allocator.dupeSentinel(u8, env_var.key_ptr.*, 0) catch |err| {
+            // Do not print the value here: it comes from a trusted file (all_auto_instrumentation_agents_env_path),
+            // which might not be readable by the user who started the process (see secure_execution).
             print.printError(
-                "error allocating memory for name when setting custom environment variable \"{s}\"=\"{s}\" (remaining custom environment variables will be skipped): {}",
-                .{
-                    env_var.key_ptr.*,
-                    env_var.value_ptr.*,
-                    err,
-                },
+                "error allocating memory for name when setting custom environment variable {s} (remaining custom environment variables will be skipped): {}",
+                .{ env_var.key_ptr.*, err },
             );
             return;
         };
         const value = allocator.dupeSentinel(u8, env_var.value_ptr.*, 0) catch |err| {
             print.printError(
-                "error allocating memory for value when setting custom environment variable \"{s}\"=\"{s}\" (remaining custom environment variables will be skipped): {}",
-                .{
-                    env_var.key_ptr.*,
-                    env_var.value_ptr.*,
-                    err,
-                },
+                "error allocating memory for value when setting custom environment variable {s} (remaining custom environment variables will be skipped): {}",
+                .{ env_var.key_ptr.*, err },
             );
             return;
         };
@@ -465,8 +481,8 @@ fn setCustomEnvironmentVariables(
             print.printDebug("setting \"{s}\"=\"{s}\"", .{ name, value });
         } else {
             print.printError(
-                "failed to set \"{s}\"=\"{s}\", setenv returned: {d}",
-                .{ name, value, setenv_res },
+                "failed to set {s}, setenv returned: {d}",
+                .{ name, setenv_res },
             );
         }
     }

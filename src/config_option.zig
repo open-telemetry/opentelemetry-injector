@@ -105,7 +105,7 @@ pub fn Option(comptime kind: Kind) type {
                             }
                         }
                         if (!matched) {
-                            print.printWarn("Unknown runtime in the list of disabled runtimes from {s}: \"{s}\" - this list item will be ignored.", .{ source, name });
+                            print.printWarn("Unknown runtime in the list of disabled runtimes from {s} - this list item will be ignored.", .{source});
                         }
                     }
                     return result;
@@ -119,12 +119,12 @@ pub fn Option(comptime kind: Kind) type {
             return self.parse(allocator, value, source);
         }
 
-        pub fn warnInvalidValue(self: Self, raw: []const u8, source: []const u8) void {
+        pub fn warnInvalidValue(self: Self, source: []const u8) void {
             const name = self.file_key orelse self.env_name.?;
             if (kind == .uint32) {
-                print.printWarn("Ignoring invalid value for {s} from {s}: \"{s}\" - a non-negative integer is required.", .{ name, source, std.mem.trim(u8, raw, " \t\r\n") });
+                print.printWarn("Ignoring invalid value for {s} from {s} - a non-negative integer is required.", .{ name, source });
             } else {
-                print.printWarn("Ignoring invalid value for {s} from {s}: \"{s}\"", .{ name, source, raw });
+                print.printWarn("Ignoring invalid value for {s} from {s}.", .{ name, source });
             }
         }
 

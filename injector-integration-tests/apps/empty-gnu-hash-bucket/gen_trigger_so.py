@@ -15,7 +15,6 @@ Usage:
 """
 
 import struct
-import sys
 import argparse
 
 parser = argparse.ArgumentParser()
